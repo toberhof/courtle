@@ -1140,6 +1140,94 @@ test.describe('UI E2E Suite — Admin & Feature Flows', () => {
     expect(stillThere).toBeTruthy();
     expect(stillThere.session_ids).toEqual(expect.arrayContaining([s1.id, s2.id]));
   });
+
+  test('29 — No-billing session: mark from billing, excluded from open & uninvoiced, toggle in planner, free badge on dashboard', async ({ request, page }) => {
+    const H = { 'Content-Type': 'application/json', 'X-Token': aToken };
+    const players = await (await request.get('/api.php/players', { headers: H })).json();
+    const alice = players.find(p => p.name === 'Alice');
+    expect(alice).toBeTruthy();
+
+    // 1. Create a past session with Alice booked
+    const pastSess = await (await request.put('/api.php/sessions/new', {
+      headers: H,
+      data: { date: '2025-06-10', timeStart: '19:00', timeEnd: '21:00', courts: [[alice.id, null, null, null]] },
+    })).json();
+    expect(pastSess.id).toBeTruthy();
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+
+    // Badge should show 1 open billing session
+    await expect(page.locator('#nav-billing-count')).toHaveText('1');
+    await navigateAdmin(page, 'billing');
+    await expect(page.locator('#view-billing')).toHaveClass(/active/);
+    await expect(page.locator('#billing-tab-open')).toContainText('Offen (1)');
+    await expect(page.locator('#billing-tab-uninvoiced')).toContainText('Rechnung offen (1)');
+
+    // 2. Click "Ohne Abrechnung" in the Open tab
+    const noBillBtn = page.locator('#billing-content .billing-item button', { hasText: 'Ohne Abrechnung' }).first();
+    await expect(noBillBtn).toBeVisible();
+    await noBillBtn.click();
+
+    // Excluded from Open, Uninvoiced, and badge drops to 0
+    await expect(page.locator('#nav-billing-count')).toBeHidden();
+    await expect(page.locator('#billing-tab-open')).toContainText('Offen (0)');
+    await expect(page.locator('#billing-tab-uninvoiced')).toContainText('Rechnung offen (0)');
+    await expect(page.locator('#billing-content .empty')).toBeVisible();
+
+    // Backend rejects charging a no-billing session
+    const chRes = await request.post('/api.php/charge', {
+      headers: H,
+      data: { items: [{ id: pastSess.id, paid_pids: [] }] },
+    });
+    expect(chRes.status()).toBe(400);
+
+    // 3. Open in Planner -> status "Ohne Abrechnung", toggle checked, price input disabled
+    await page.evaluate((id) => {
+      planGoToDate(id);
+      showView('admin-plan');
+      renderAdminPlan(true);
+    }, pastSess.id);
+    await expect(page.locator('#view-admin-plan')).toHaveClass(/active/);
+    await expect(page.locator('#admin-plan-header-dynamic .status-pill')).toContainText('Ohne Abrechnung');
+    await expect(page.locator('#plan-nobilling-toggle')).toBeChecked();
+    await expect(page.locator('#plan-price-input')).toBeDisabled();
+
+    // Re-enable billing via header button
+    const enableBtn = page.locator('#admin-plan-header-dynamic button', { hasText: 'Abrechnung aktivieren' });
+    await expect(enableBtn).toBeVisible();
+    await enableBtn.click();
+
+    await expect(page.locator('#nav-billing-count')).toHaveText('1');
+    await expect(page.locator('#plan-nobilling-toggle')).not.toBeChecked();
+    await expect(page.locator('#plan-price-input')).toBeEnabled();
+
+    // 4. Future session toggled to "Ohne Abrechnung" shows "Kostenfrei" on dashboard
+    const d = new Date();
+    d.setDate(d.getDate() + 3);
+    const futureDate = d.toISOString().slice(0, 10);
+    const futureSess = await (await request.put('/api.php/sessions/new', {
+      headers: H,
+      data: { date: futureDate, timeStart: '18:00', timeEnd: '20:00', courts: [[alice.id, null, null, null]] },
+    })).json();
+    expect(futureSess.id).toBeTruthy();
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+
+    await page.evaluate((id) => {
+      planGoToDate(id);
+      showView('admin-plan');
+      renderAdminPlan(true);
+    }, futureSess.id);
+    await page.locator('label.switch:has(#plan-nobilling-toggle)').click();
+    await expect(page.locator('#admin-plan-header-dynamic .status-pill')).toContainText('Ohne Abrechnung');
+
+    // Navigate to dashboard and verify "Kostenfrei" bubble
+    await page.evaluate(() => showView('sessions'));
+    await expect(page.locator('#view-sessions')).toHaveClass(/active/);
+    await expect(page.locator('#sessions-container .sc-price-bubble.free').first()).toContainText('Kostenfrei');
+  });
 });
 
 // ── Public booking flow: fresh login via welcome + PIN overlay ──
