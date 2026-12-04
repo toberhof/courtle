@@ -140,6 +140,10 @@ function db(): PDO {
     if ($ver < 8) {
         migrate_v8_session_courts_count($pdo);
     }
+    $ver = (int)$pdo->query("SELECT value FROM config WHERE key='schema_version'")->fetchColumn();
+    if ($ver < 9) {
+        migrate_v9_session_no_billing($pdo);
+    }
     return $pdo;
 }
 
@@ -155,6 +159,7 @@ function handle_system_init(): void {
     migrate_v6_player_notify_email($db);
     migrate_v7_player_notify_billing_deposit($db);
     migrate_v8_session_courts_count($db);
+    migrate_v9_session_no_billing($db);
     json_out(['ok' => true, 'message' => 'Datenbank-Struktur erfolgreich geprüft und aktualisiert.']);
 }
 
@@ -245,7 +250,8 @@ function init_db(PDO $db): void {
         name TEXT DEFAULT NULL,
         court_names TEXT,
         billing_deferred INTEGER DEFAULT 0,
-        courts_count INTEGER DEFAULT NULL
+        courts_count INTEGER DEFAULT NULL,
+        no_billing INTEGER DEFAULT 0
     )");
     
     $db->exec("CREATE TABLE IF NOT EXISTS courts (
@@ -345,7 +351,8 @@ function init_db(PDO $db): void {
         "ALTER TABLE series ADD COLUMN court_names TEXT",
         "ALTER TABLE transactions ADD COLUMN session_id TEXT DEFAULT NULL",
         "ALTER TABLE sessions ADD COLUMN billing_deferred INTEGER DEFAULT 0",
-        "ALTER TABLE sessions ADD COLUMN courts_count INTEGER DEFAULT NULL"
+        "ALTER TABLE sessions ADD COLUMN courts_count INTEGER DEFAULT NULL",
+        "ALTER TABLE sessions ADD COLUMN no_billing INTEGER DEFAULT 0"
     ];
 
     foreach ($migrations as $sql) {
@@ -458,6 +465,11 @@ function migrate_v8_session_courts_count(PDO $db): void {
     $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '8')")->execute();
 }
 
+function migrate_v9_session_no_billing(PDO $db): void {
+    try { $db->exec("ALTER TABLE sessions ADD COLUMN no_billing INTEGER DEFAULT 0"); } catch (Throwable $e) {}
+    $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '9')")->execute();
+}
+
 function migrate_v3_tx_session_link(PDO $db): void {
     try { $db->exec("ALTER TABLE transactions ADD COLUMN session_id TEXT DEFAULT NULL"); } catch (Throwable $e) { /* exists */ }
     $db->exec("CREATE INDEX IF NOT EXISTS idx_transactions_session ON transactions(session_id)");
@@ -554,7 +566,8 @@ function migrate_v2_sessions(PDO $db): void {
             cancel_hours REAL DEFAULT NULL,
             name TEXT DEFAULT NULL,
             court_names TEXT,
-            billing_deferred INTEGER DEFAULT 0
+            billing_deferred INTEGER DEFAULT 0,
+            no_billing INTEGER DEFAULT 0
         )");
 
         $db->exec("CREATE TABLE courts_new (
@@ -2206,6 +2219,7 @@ function handle_sessions_list(): void {
             'name'           => $s['name'] ?? null,
             'courtNames'     => json_decode($s['court_names'] ?? '[]', true) ?: [],
             'billingDeferred'=> (bool)($s['billing_deferred'] ?? 0),
+            'noBilling'      => (bool)($s['no_billing'] ?? 0),
         ];
     }
     json_out($out);
@@ -2304,7 +2318,7 @@ function handle_session_update(string $idOrDate): void {
         $hasMutations = isset($b['timeStart']) || isset($b['timeEnd']) || isset($b['newDate'])
             || isset($b['disabledCourts']) || isset($b['waitlist']) || isset($b['note'])
             || isset($b['location']) || isset($b['courts']) || isset($b['cancelled']) || isset($b['price'])
-            || isset($b['name']) || isset($b['courtNames']) || isset($b['billingDeferred']);
+            || isset($b['name']) || isset($b['courtNames']) || isset($b['billingDeferred']) || isset($b['noBilling']);
         if ($hasMutations) {
             err('This session has already been charged. No more changes are possible.', 403);
         }
@@ -2333,8 +2347,8 @@ function handle_session_update(string $idOrDate): void {
                 $initialCourtsCount = (int)$matchedSeries['courts'];
             }
         }
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)")
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)")
            ->execute([
                $sessId,
                $sessDate,
@@ -2346,7 +2360,8 @@ function handle_session_update(string $idOrDate): void {
                $b['name'] ?? null,
                isset($b['courtNames']) && is_array($b['courtNames']) ? json_encode(array_values($b['courtNames'])) : '[]',
                !empty($b['billingDeferred']) ? 1 : 0,
-               $initialCourtsCount
+               $initialCourtsCount,
+               !empty($b['noBilling']) ? 1 : 0
            ]);
     }
 
@@ -2488,6 +2503,12 @@ function handle_session_update(string $idOrDate): void {
 
     if (isset($b['billingDeferred'])) {
         $db->prepare("UPDATE sessions SET billing_deferred=? WHERE id=?")->execute([$b['billingDeferred'] ? 1 : 0, $sessId]);
+    }
+
+    if (isset($b['noBilling'])) {
+        $nb = $b['noBilling'] ? 1 : 0;
+        $db->prepare("UPDATE sessions SET no_billing=?, billing_deferred=CASE WHEN ?=1 THEN 0 ELSE billing_deferred END WHERE id=?")
+           ->execute([$nb, $nb, $sessId]);
     }
 
     if (!empty($manualPromotions)) {
@@ -2686,6 +2707,7 @@ function compute_slot_shares(float $totalPrice, array $counts, string $roundingM
 function charge_session(PDO $db, array $sess, array $paidPids, string $now, string $performedBy, ?float $totalPriceOverride = null, ?string $paidByPlayerId = null, bool $recordTeamExpense = false, ?string $linkExpenseId = null, ?array $paidSlots = null): array {
     if ($sess['charged']) throw new RuntimeException('Already charged.');
     if (!empty($sess['cancelled'])) throw new RuntimeException('Cancelled sessions cannot be charged.');
+    if (!empty($sess['no_billing'])) throw new RuntimeException('Sessions without billing cannot be charged.');
 
     $sessId = $sess['id'];
     $date = $sess['date'];
@@ -3103,7 +3125,7 @@ function handle_import(): void {
     }
     foreach (($b['sessions'] ?? []) as $s) {
         $sessId = $s['id'] ?? uuid_v4();
-        $db->prepare("INSERT OR IGNORE INTO sessions (id,date,charged,disabled_courts,waitlist,note,time_start,time_end,cancelled,location,price,cancel_hours,name,court_names,billing_deferred,courts_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        $db->prepare("INSERT OR IGNORE INTO sessions (id,date,charged,disabled_courts,waitlist,note,time_start,time_end,cancelled,location,price,cancel_hours,name,court_names,billing_deferred,courts_count,no_billing) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             ->execute([
                 $sessId,
                 $s['date'],
@@ -3120,7 +3142,8 @@ function handle_import(): void {
                 $s['name'] ?? null,
                 $s['court_names'] ?? '[]',
                 !empty($s['billing_deferred']) ? 1 : 0,
-                isset($s['courts_count']) && $s['courts_count'] !== null ? (int)$s['courts_count'] : null
+                isset($s['courts_count']) && $s['courts_count'] !== null ? (int)$s['courts_count'] : null,
+                !empty($s['no_billing']) ? 1 : 0
             ]);
     }
     foreach (($b['courts'] ?? []) as $c) {
@@ -3247,8 +3270,8 @@ function handle_session_book(string $idOrDate): void {
         $defaultCourts = (int)($db->query("SELECT value FROM config WHERE key='courts'")->fetchColumn() ?: 2);
         $initialCourtsCount = max((int)$ci + 1, (int)($series['courts'] ?? $defaultCourts));
 
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?)")
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0)")
            ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount]);
     }
 
@@ -3528,8 +3551,8 @@ function handle_session_join_waitlist(string $idOrDate): void {
         $cn = $hasCustomCourtNames ? json_encode(array_values($b['courtNames'])) : ($series['court_names'] ?? '[]');
         $initialCourtsCount = (int)($series['courts'] ?? ($db->query("SELECT value FROM config WHERE key='courts'")->fetchColumn() ?: 2));
 
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?)")
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0)")
            ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount]);
     }
 

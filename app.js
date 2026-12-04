@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:519
-const CLIENT_BUILD = 519;
+// built:520
+const CLIENT_BUILD = 520;
 let S = {
   players: [],
   transactions: [],
@@ -403,6 +403,7 @@ function getAllUpcomingSessions() {
               date: d,
               courts: Array(series.courts || S.cfg.courts || 2).fill(null).map(() => [null,null,null,null]),
               charged: false,
+              noBilling: false,
               waitlist: [],
               disabledCourts: [],
               courtNames: series.courtNames ? [...series.courtNames] : [],
@@ -458,6 +459,7 @@ function getAllSessionsAdmin() {
               date: d,
               courts: Array(series.courts || S.cfg.courts || 2).fill(null).map(() => [null,null,null,null]),
               charged: false,
+              noBilling: false,
               waitlist: [],
               disabledCourts: [],
               courtNames: series.courtNames ? [...series.courtNames] : [],
@@ -554,6 +556,7 @@ function getOrSess(idOrDate) {
       courts: Array(seriesCourts || 2).fill(null).map(() => [null,null,null,null]),
       charged: false,
       billingDeferred: false,
+      noBilling: false,
       waitlist: [],
       disabledCourts: [],
       courtNames: seriesMatch?.courtNames ? [...seriesMatch.courtNames] : [],
@@ -1272,7 +1275,7 @@ function renderSessions() {
 
   const playerHash = S.players.map(p => p.emoji || '').join('');
   const hash = JSON.stringify([guestId, S.cfg.total_privacy_mode, playerHash, upcomingSessions.map(s => {
-    return [s.id || s.date, s.date, s.timeStart, s.courts, s.waitlist, s.note, s.location, s.charged, s.disabledCourts, s.cancelled, s.courtNames];
+    return [s.id || s.date, s.date, s.timeStart, s.courts, s.waitlist, s.note, s.location, s.charged, s.noBilling, s.disabledCourts, s.cancelled, s.courtNames];
   })]);
   if (window._lastSessionHash === hash) return;
   window._lastSessionHash = hash;
@@ -1431,7 +1434,9 @@ function buildSessionCard(dateOrSess, isNextSession = false) {
   const hasDetails = detailsHtml.length > 0;
 
   const sessionCost = (sess.price !== null && sess.price !== undefined) ? sess.price : S.cfg.cost;
-  const priceBubbleHtml = sessionCost ? `<div class="sc-price-bubble">${fmtE(sessionCost)}</div>` : '';
+  const priceBubbleHtml = sess.noBilling
+    ? `<div class="sc-price-bubble free">${esc(t('session.free_label', 'Kostenfrei'))}</div>`
+    : (sessionCost ? `<div class="sc-price-bubble">${fmtE(sessionCost)}</div>` : '');
 
   let calClass = 'cal-none';
   if (guestId) {
@@ -1881,7 +1886,7 @@ function getSessionExpenses(sessionId) {
 }
 
 function getSessionExpectedInvoiceCost(s) {
-  if (!s) return 0;
+  if (!s || s.noBilling) return 0;
   if (s.charged) {
     const txs = (S.transactions || []).filter(x => x.sessionId === s.id && !x.credit);
     if (txs.length > 0) return txs.reduce((a, x) => a + parseFloat(x.amount || 0), 0);
@@ -1895,6 +1900,7 @@ function getSessionExpectedInvoiceCost(s) {
 function getSessionInvoiceInfo(s) {
   const exps = getSessionExpenses(s.id);
   if (s.cancelled) return { state: 'cancelled', expenses: exps, amount: 0 };
+  if (s.noBilling) return { state: 'no_billing', expenses: exps, amount: 0 };
   const amount = getSessionExpectedInvoiceCost(s);
   if (exps.length > 0) return { state: 'invoiced', expenses: exps, amount };
   const ended = sessionEndDate(s) < new Date();
@@ -1908,6 +1914,9 @@ function getSessionInvoiceInfo(s) {
 function renderSessionInvoiceBadge(s) {
   const info = getSessionInvoiceInfo(s);
   if (info.state === 'cancelled') return '';
+  if (info.state === 'no_billing') {
+    return `<span class="invoice-pill bg-neu"><i data-lucide="badge-check" style="width:11px;height:11px"></i> ${esc(t('billing.no_billing_badge', 'Ohne Abrechnung'))}</span>`;
+  }
   if (info.state === 'invoiced') {
     const ex = info.expenses[0];
     const label = ex.note || t('history.filter_expenses', 'Court-Kosten');
@@ -2005,7 +2014,7 @@ function renderExpenseSessionPicker(prefix) {
   if (!listEl) return;
 
   const allCandidates = (S.sessions || [])
-    .filter(s => !s.cancelled)
+    .filter(s => !s.cancelled && (!s.noBilling || st.selected.has(s.id)))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.timeStart || '').localeCompare(a.timeStart || ''));
 
   const filtered = allCandidates.filter(s => {
@@ -2654,6 +2663,7 @@ async function savePlanDetailsSilent() {
     if (_planDetailChanges.cancelHours !== undefined) updates.cancelHours = _planDetailChanges.cancelHours === null ? null : _planDetailChanges.cancelHours;
     if (_planDetailChanges.name !== undefined) updates.name = _planDetailChanges.name === '' ? null : _planDetailChanges.name;
     if (_planDetailChanges.courtNames !== undefined) updates.courtNames = _planDetailChanges.courtNames;
+    if (_planDetailChanges.noBilling !== undefined) updates.noBilling = !!_planDetailChanges.noBilling;
 
     const sess = getOrSess(planDate);
     const targetId = sess?.id || planDate;
@@ -2662,8 +2672,10 @@ async function savePlanDetailsSilent() {
     _planDetailChanges = {};
     if (res && res.id) planDate = res.id;
 
+    updateBillingBadge();
     renderAdminPlan(true);
     renderSessions();
+    if (document.getElementById('view-billing')?.classList.contains('active')) renderBilling();
     lucide.createIcons();
     const newInd = document.getElementById('plan-save-indicator');
     if (newInd) {
@@ -2764,7 +2776,7 @@ function renderAdminPlan(keepDetailsOpen) {
   const total = activeCourts.length * 4;
   const filled = allPids.length;
   const isEnded = sessionEndDate(sess) < new Date();
-  const isAwaiting = !sess.charged && !isCancelled && !sess.billingDeferred && isEnded && filled > 0;
+  const isAwaiting = !sess.charged && !isCancelled && !sess.billingDeferred && !sess.noBilling && isEnded && filled > 0;
 
   let statusClass = 'st-open';
   let statusLabel = t('planner.status_open');
@@ -2774,6 +2786,9 @@ function renderAdminPlan(keepDetailsOpen) {
   } else if (sess.charged) {
     statusClass = 'st-charged';
     statusLabel = t('planner.status_charged');
+  } else if (sess.noBilling) {
+    statusClass = 'st-nobilling';
+    statusLabel = t('planner.status_no_billing', 'Ohne Abrechnung');
   } else if (sess.billingDeferred) {
     statusClass = 'st-deferred';
     statusLabel = t('planner.status_deferred');
@@ -2795,12 +2810,13 @@ function renderAdminPlan(keepDetailsOpen) {
     const sTotalSlots = (sActiveCourts.length || (s.courts ? s.courts.length : 2)) * 4;
     const sFilled = Object.values(sCounts).reduce((a, b) => a + b, 0);
     const sEnded = sessionEndDate(s) < new Date();
-    const sAwaiting = !s.charged && !s.cancelled && !s.billingDeferred && sEnded && sFilled > 0;
+    const sAwaiting = !s.charged && !s.cancelled && !s.billingDeferred && !s.noBilling && sEnded && sFilled > 0;
 
     let chipClass = 'st-open';
     let bText = `${sFilled}/${sTotalSlots}`;
     if (s.cancelled) { chipClass = 'st-cancelled'; bText = '✕'; }
     else if (s.charged) { chipClass = 'st-charged'; bText = '✓'; }
+    else if (s.noBilling) { chipClass = 'st-nobilling'; bText = '–'; }
     else if (s.billingDeferred) { chipClass = 'st-deferred'; bText = '⏸'; }
     else if (sAwaiting) { chipClass = 'st-awaiting'; bText = '€'; }
 
@@ -2867,6 +2883,8 @@ function renderAdminPlan(keepDetailsOpen) {
     primaryActionBtn = `<button class="btn btn-ok btn-sm" onclick="toggleSessionCancel()"><i data-lucide="rotate-ccw"></i> ${t('session.reactivate')}</button>`;
   } else if (sess.charged) {
     primaryActionBtn = `<button class="btn-nav" onclick="setBillingTab('charged');showView('billing')"><i data-lucide="arrow-up-right"></i> ${t('planner.view_in_billing')}</button>`;
+  } else if (sess.noBilling) {
+    primaryActionBtn = '';
   } else if (isAwaiting) {
     primaryActionBtn = `<button class="btn btn-gld btn-sm" onclick="openBillingModal(['${sessId}'])"><i data-lucide="receipt"></i> ${t('session.billing_charge')}</button>`;
   } else if (filled > 0) {
@@ -2901,11 +2919,15 @@ function renderAdminPlan(keepDetailsOpen) {
             <i data-lucide="map-pin"></i>
             <span>${esc(effectiveLoc)}</span>
           </div>` : ''}
-          ${sessCost !== null && sessCost !== undefined ? `
+          ${sess.noBilling ? `
+          <div class="plan-meta-row">
+            <i data-lucide="tag"></i>
+            <span>${esc(t('session.free_label', 'Kostenfrei'))}</span>
+          </div>` : (sessCost !== null && sessCost !== undefined ? `
           <div class="plan-meta-row">
             <i data-lucide="tag"></i>
             <span>${fmtE(sessCost)} / Slot</span>
-          </div>` : ''}
+          </div>` : '')}
           ${!isCancelled ? `
           <div class="plan-meta-row">
             <i data-lucide="receipt"></i>
@@ -2922,7 +2944,8 @@ function renderAdminPlan(keepDetailsOpen) {
       <div class="plan-action-bar">
         <div class="plan-actions-left">
           ${primaryActionBtn}
-          ${sess.billingDeferred ? `<button class="btn btn-sec btn-sm" onclick="deferBillingSession('${sessId}', false)" type="button"><i data-lucide="rotate-ccw"></i> <span>${t('billing.undefer')}</span></button>` : ''}
+          ${!isCancelled && !sess.charged && sess.noBilling ? `<button class="btn btn-sec btn-sm" onclick="toggleNoBillingSession('${sessId}', false)" type="button"><i data-lucide="rotate-ccw"></i> <span>${esc(t('billing.enable_billing', 'Abrechnung aktivieren'))}</span></button>` : ''}
+          ${sess.billingDeferred && !sess.noBilling ? `<button class="btn btn-sec btn-sm" onclick="deferBillingSession('${sessId}', false)" type="button"><i data-lucide="rotate-ccw"></i> <span>${t('billing.undefer')}</span></button>` : ''}
           ${isAwaiting ? `<button class="btn btn-sec btn-sm" onclick="deferBillingSession('${sessId}', true)" type="button"><i data-lucide="clock"></i> <span>${t('billing.defer')}</span></button>` : ''}
         </div>
         <div class="plan-actions-right">
@@ -3024,6 +3047,22 @@ function renderAdminPlan(keepDetailsOpen) {
         <div class="settings-group mb3">
           <div class="settings-row">
             <div class="settings-meta">
+              <label class="settings-title" for="plan-nobilling-toggle">${t('session.no_billing', 'Ohne Abrechnung')}</label>
+              <div class="settings-desc">${t('session.no_billing_desc', 'Kostenfrei für Spieler und Team – erscheint nicht in Abrechnungen oder offenen Rechnungen')}</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="plan-nobilling-toggle"
+                       ${sess.noBilling ? 'checked' : ''}
+                       ${sess.charged ? 'disabled' : ''}
+                       onchange="planDetailAutoSave('noBilling', this.checked)">
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-meta">
               <label class="settings-title" for="plan-price-input">${t('session.price')} (${t('session.per_slot')})</label>
               <div class="settings-desc">${t('session.price_desc', 'Kostenbeitrag pro Slot')}</div>
             </div>
@@ -3032,7 +3071,7 @@ function renderAdminPlan(keepDetailsOpen) {
                 <i data-lucide="euro"></i>
                 <input type="number" id="plan-price-input" placeholder="${S.cfg.sr_cost || S.cfg.cost || 16}" step="0.5"
                        value="${sess.price !== null && sess.price !== undefined ? sess.price : ''}"
-                       ${sess.charged ? 'disabled' : ''}
+                       ${sess.charged || sess.noBilling ? 'disabled' : ''}
                        oninput="planDetailAutoSave('price', this.value)"
                        onchange="planDetailAutoSave('price', this.value)">
               </div>
@@ -3597,6 +3636,7 @@ let isCharging = false;
 let billingModal = { ids: [], paid: {}, step: 1 };
 
 function getSessionCost(sess) {
+  if (sess && sess.noBilling) return 0;
   const v = (sess.price !== null && sess.price !== undefined) ? parseFloat(sess.price) : parseFloat(S.cfg.cost);
   return isNaN(v) ? 0 : v;
 }
@@ -3618,14 +3658,14 @@ function sessionEndDate(s) {
 function getOpenBillingSessions() {
   const now = new Date();
   return (S.sessions || [])
-    .filter(s => !s.charged && !s.cancelled && !s.billingDeferred && sessionEndDate(s) < now && Object.keys(sessionChargeMap(s)).length > 0)
+    .filter(s => !s.charged && !s.cancelled && !s.billingDeferred && !s.noBilling && sessionEndDate(s) < now && Object.keys(sessionChargeMap(s)).length > 0)
     .sort((a, b) => a.date.localeCompare(b.date) || (a.timeStart || '').localeCompare(b.timeStart || ''));
 }
 
 function getDeferredBillingSessions() {
   const now = new Date();
   return (S.sessions || [])
-    .filter(s => !s.charged && !s.cancelled && s.billingDeferred && sessionEndDate(s) < now && Object.keys(sessionChargeMap(s)).length > 0)
+    .filter(s => !s.charged && !s.cancelled && s.billingDeferred && !s.noBilling && sessionEndDate(s) < now && Object.keys(sessionChargeMap(s)).length > 0)
     .sort((a, b) => a.date.localeCompare(b.date) || (a.timeStart || '').localeCompare(b.timeStart || ''));
 }
 
@@ -3720,6 +3760,21 @@ async function deferBillingSession(sessionId, deferred) {
   }
 }
 
+async function toggleNoBillingSession(sessionId, noBilling) {
+  try {
+    await apiFetch('PUT', '/sessions/' + sessionId, { noBilling: !!noBilling });
+    await loadState();
+    updateBillingBadge();
+    renderBilling();
+    renderAdminPlan();
+    renderSessions();
+    lucide.createIcons();
+    showToast(noBilling ? t('billing.toast_no_billing_on', 'Session als ohne Abrechnung markiert.') : t('billing.toast_no_billing_off', 'Abrechnung für diese Session wieder aktiviert.'));
+  } catch (e) {
+    showToast(t('billing.error'));
+  }
+}
+
 function billingSessionHeader(s) {
   const { start, end } = getSessionTime(s);
   const time = start && end ? ` · ${fmtTime(start)}–${fmtTime(end)}` : '';
@@ -3795,6 +3850,7 @@ function renderBilling() {
               <div class="bi-actions">
                 <button class="btn btn-sec btn-sm" onclick="openBillingModal(['${s.id}'])">${t('billing.review')}</button>
                 <button class="btn btn-sec btn-sm" onclick="deferBillingSession('${s.id}', true)"><i data-lucide="clock"></i> ${t('billing.defer')}</button>
+                <button class="btn btn-sec btn-sm" onclick="toggleNoBillingSession('${s.id}', true)" type="button"><i data-lucide="ban"></i> ${esc(t('billing.mark_no_billing', 'Ohne Abrechnung'))}</button>
                 <button class="btn-nav" onclick="openBillingInPlanner('${s.id}')"><i data-lucide="arrow-up-right"></i> ${t('billing.open_in_planner')}</button>
               </div>
             </div>
@@ -3829,6 +3885,7 @@ function renderBilling() {
               <div class="bi-actions">
                 <button class="btn btn-sec btn-sm" onclick="openBillingModal(['${s.id}'])">${t('billing.review')}</button>
                 <button class="btn btn-sec btn-sm" onclick="deferBillingSession('${s.id}', false)"><i data-lucide="rotate-ccw"></i> ${t('billing.undefer')}</button>
+                <button class="btn btn-sec btn-sm" onclick="toggleNoBillingSession('${s.id}', true)" type="button"><i data-lucide="ban"></i> ${esc(t('billing.mark_no_billing', 'Ohne Abrechnung'))}</button>
                 <button class="btn-nav" onclick="openBillingInPlanner('${s.id}')"><i data-lucide="arrow-up-right"></i> ${t('billing.open_in_planner')}</button>
               </div>
             </div>
@@ -3873,6 +3930,7 @@ function renderBilling() {
               <div class="bi-meta">${billingSessionHeader(s)}</div>
               <div class="bi-actions">
                 <button class="btn btn-ok btn-sm" onclick="openExpenseModal(['${s.id}'])" type="button"><i data-lucide="plus-circle"></i> ${esc(t('expenses.create_for_session', 'Rechnung erfassen'))}</button>
+                <button class="btn btn-sec btn-sm" onclick="toggleNoBillingSession('${s.id}', true)" type="button"><i data-lucide="ban"></i> ${esc(t('billing.mark_no_billing', 'Ohne Abrechnung'))}</button>
                 <button class="btn-nav" onclick="openBillingInPlanner('${s.id}')" type="button"><i data-lucide="arrow-up-right"></i> ${t('billing.open_in_planner')}</button>
               </div>
             </div>
@@ -5127,8 +5185,8 @@ function sessionCard(entry) {
   const dayNum = dObj.toLocaleDateString(getLocale(), { day: 'numeric' });
   const monthStr = dObj.toLocaleDateString(getLocale(), { month: 'short' }).toUpperCase().replace('.', '');
 
-  const sessionCost = (sess.price !== null && sess.price !== undefined) ? sess.price : S.cfg.cost;
-  const priceDiffers = sessionCost != S.cfg.cost;
+  const sessionCost = sess.noBilling ? 0 : ((sess.price !== null && sess.price !== undefined) ? sess.price : S.cfg.cost);
+  const priceDiffers = !sess.noBilling && sessionCost != S.cfg.cost;
 
   const slotCount = mySlots.length;
   const totalPrice = slotCount * sessionCost;
@@ -5155,7 +5213,7 @@ function sessionCard(entry) {
           <div class="bk-day">${esc(dayNum)}</div>
           <div class="bk-month">${esc(monthStr)}</div>
         </div>
-        ${wlOnly ? `<div class="bk-price-bubble wl">${t('session.waitlist_short')}</div>` : `<div class="bk-price-bubble${sess.charged ? ' charged' : ''}">${fmtE(totalPrice)}</div>`}
+        ${wlOnly ? `<div class="bk-price-bubble wl">${t('session.waitlist_short')}</div>` : (sess.noBilling ? `<div class="bk-price-bubble free">${esc(t('session.free_label', 'Kostenfrei'))}</div>` : `<div class="bk-price-bubble${sess.charged ? ' charged' : ''}">${fmtE(totalPrice)}</div>`)}
       </div>
       <div class="bk-content-col">
         <div class="bk-content-top">
@@ -5207,7 +5265,7 @@ function toggleHistoryView() {
 function calculateFutureRunway() {
   const today = new Date().toISOString().slice(0, 10);
   const futureBookedSessions = S.sessions
-    .filter(s => s.date >= today)
+    .filter(s => s.date >= today && !s.cancelled && !s.noBilling)
     .filter(s => {
       const mySlots = s.courts.flat().filter(v => v && baseId(v) === guestId);
       return mySlots.length > 0;
@@ -5339,7 +5397,9 @@ function openSessionDetailsModal(date) {
   
   const { start, end } = getSessionTime(date);
   const sessionCost = (sess.price !== null && sess.price !== undefined) ? sess.price : S.cfg.cost;
-  const priceBubbleHtml = sessionCost ? `<div class="sc-price-bubble">${fmtE(sessionCost)}</div>` : '';
+  const priceBubbleHtml = sess.noBilling
+    ? `<div class="sc-price-bubble free">${esc(t('session.free_label', 'Kostenfrei'))}</div>`
+    : (sessionCost ? `<div class="sc-price-bubble">${fmtE(sessionCost)}</div>` : '');
 
   let statusBadgeHtml = '';
   if (sess.cancelled) {
@@ -5436,7 +5496,7 @@ function openSessionDetailsModal(date) {
           <div class="sc-content-top" style="display:flex;flex-direction:column;gap:2px">
             <div class="sc-date" style="font-size:var(--text-md);font-weight:700;line-height:1.2">${esc(getSessionName(date))}</div>
             <div class="sc-time-details" style="font-size:var(--text-sm);color:var(--txf);line-height:1.2">${fmtTime(start)}–${fmtTime(end)}</div>
-            ${sessionCost ? `<div style="margin-top:1px"><span class="sc-price-bubble" style="display:inline-block;box-shadow:none">${fmtE(sessionCost)}</span></div>` : ''}
+            ${sess.noBilling ? `<div style="margin-top:1px"><span class="sc-price-bubble free" style="display:inline-block;box-shadow:none">${esc(t('session.free_label', 'Kostenfrei'))}</span></div>` : (sessionCost ? `<div style="margin-top:1px"><span class="sc-price-bubble" style="display:inline-block;box-shadow:none">${fmtE(sessionCost)}</span></div>` : '')}
           </div>
         </div>
       </div>
@@ -7334,7 +7394,7 @@ async function pollLiveRefresh() {
     ]);
     const raw = JSON.stringify(sessions.map(s => [
       s.id, s.date, s.timeStart, s.timeEnd, s.courts, s.waitlist,
-      s.disabledCourts, s.cancelled, s.charged, s.billingDeferred,
+      s.disabledCourts, s.cancelled, s.charged, s.billingDeferred, s.noBilling,
       s.note, s.location, s.price, s.cancelHours, s.name, s.courtNames
     ]));
     if (raw === window._lastPollRaw && JSON.stringify(players) === window._lastPollPlayers) return;
@@ -7354,6 +7414,7 @@ async function pollLiveRefresh() {
       date: s.date,
       charged: !!s.charged,
       billingDeferred: !!s.billingDeferred,
+      noBilling: !!s.noBilling,
       disabledCourts: s.disabledCourts || [],
       waitlist: s.waitlist || [],
       courts: s.courts || [],
