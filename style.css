@@ -248,7 +248,9 @@ a,button,[role="button"],input,select{transition:color var(--tr),background var(
 .kpi-lbl{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--txm);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi-val{font-size:var(--text-lg);font-weight:800;font-variant-numeric:tabular-nums lining-nums;line-height:1.15;white-space:nowrap;color:var(--tx)}
 .kpi-sub{font-size:11px;color:var(--txm);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.kpi-val.pos{color:var(--pri)}.kpi-val.neg{color:var(--err)}.kpi-val.warn{color:var(--war)}
+.kpi-sub-link{display:inline-flex;align-items:center;gap:2px;background:none;border:none;padding:0;margin:0;font:inherit;font-weight:600;color:var(--pri);cursor:pointer;line-height:1.2}
+.kpi-sub-link:hover{text-decoration:underline}
+.kpi-val.pos{color:var(--pri)}.kpi-val.neg{color:var(--err)}.kpi-val.warn{color:var(--gld)}
 
 /* ── BUTTONS ── */
 .btn, .btn-sm, .btn-xs {
@@ -2409,6 +2411,54 @@ body:has(.pin-modal-overlay.open) {
   font-size: var(--text-base);
   color: var(--tx);
 }
+.group-pool-rows {
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.group-pool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp3);
+  font-size: var(--text-sm);
+  color: var(--tx);
+}
+.group-pool-row--sub {
+  font-size: var(--text-xs);
+  color: var(--txm);
+}
+.group-pool-row--total {
+  margin-top: 3px;
+  padding-top: 7px;
+  border-top: 1px solid oklch(from var(--tx) l c h / .1);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+.group-pool-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.group-pool-row--sub .group-pool-lbl {
+  font-weight: 500;
+}
+.group-pool-val {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.group-pool-row--sub .group-pool-val {
+  font-weight: 600;
+}
+.group-pool-row--total .group-pool-val {
+  font-size: var(--text-base);
+  font-weight: 800;
+}
 
 .timeline-container {
   position: relative;
@@ -2789,12 +2839,11 @@ body:has(.pin-modal-overlay.open) {
 }
 .fin-recon-bar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--sp2);
   flex-wrap: wrap;
   padding: var(--sp2_5) var(--sp4);
-  border-top: 1px solid var(--bor);
   font-size: var(--text-xs);
   line-height: 1.4;
 }

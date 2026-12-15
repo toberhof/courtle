@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!--built:522-->
+<!--built:523-->
 <html lang="de" data-theme="light">
 <head>
 <meta charset="UTF-8">
@@ -50,11 +50,11 @@ if ('serviceWorker' in navigator) {
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Courtle</title>
-<link rel="stylesheet" href="style.css?build=522">
+<link rel="stylesheet" href="style.css?build=523">
 <link rel="apple-touch-icon" href="courtle-icon-180.png">
 <script src="/vendor/lucide/lucide.js" defer></script>
-<script src="i18n.js?build=522" defer></script>
-<script src="app.js?build=522" defer></script>
+<script src="i18n.js?build=523" defer></script>
+<script src="app.js?build=523" defer></script>
 
 <div class="app-shell">
 
@@ -407,8 +407,8 @@ if ('serviceWorker' in navigator) {
         <button class="pf-pill pf-neg" id="hist-tab-debits" role="tab" aria-selected="false" onclick="setHistoryTypeFilter('debits')" type="button"><span data-i18n="history.filter_debits">Sessions</span> <span class="pf-cnt" id="fin-cnt-hist-debits">0</span></button>
       </div>
 
-      <div class="fin-controls-right" id="fin-controls-right" style="display:none">
-        <select class="fi fin-player-select" id="hist-filter" onchange="renderHistory()">
+      <div class="fin-controls-right" id="fin-controls-right">
+        <select class="fi fin-player-select" id="hist-filter" onchange="renderHistory()" style="display:none">
           <option value="" data-i18n="players.csv_all">Alle Spieler</option>
         </select>
         <button class="btn btn-sec btn-sm fin-csv-btn" id="hist-btn-csv" onclick="downloadHistoryCSV()" data-i18n-title="history.csv_export" type="button"><i data-lucide="download" style="width:14px;height:14px"></i> <span data-i18n="history.csv">CSV</span></button>
@@ -829,7 +829,7 @@ if ('serviceWorker' in navigator) {
     Courtle
   </span><br>
   <span data-i18n="footer.tagline">Buchen · Spielen · Teilen</span><br>
-  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 522)</span>
+  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 523)</span>
 
 </footer>
 
