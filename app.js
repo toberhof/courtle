@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:522
-const CLIENT_BUILD = 522;
+// built:523
+const CLIENT_BUILD = 523;
 let S = {
   players: [],
   transactions: [],
@@ -2215,15 +2215,7 @@ function bal(pid) {
   // Gib direkt das vom Server gelieferte Guthaben zurück
   return p && p.balance !== undefined ? parseFloat(p.balance) : 0;
 }
-function renderTeamFinanceSummary() {
-  const sumEl = document.getElementById('fin-team-summary');
-  if (!sumEl) return;
-  if (finDimension !== 'team') {
-    sumEl.style.display = 'none';
-    return;
-  }
-  sumEl.style.display = '';
-
+function computeTeamFinanceMetrics() {
   const txs = S.transactions || [];
   const exps = S.expenses || [];
   const totalCredits = txs.filter(tx => tx.credit).reduce((s, tx) => s + parseFloat(tx.amount || 0), 0);
@@ -2254,21 +2246,6 @@ function renderTeamFinanceSummary() {
   const pendingCount = likelyUninvoiced.length;
   const effectiveCash = teamCash - pendingTotal;
 
-  let pendingSub = t('finances.eff_pending_none', 'Alle gespielten Sessions fakturiert');
-  if (pendingCount > 0) {
-    if (chargedUninvoicedCount > 0 && unbilledUninvoicedCount > 0) {
-      pendingSub = t('finances.eff_pending_mixed', '{charged} abgerechnet · {unbilled} offen/zurückgestellt')
-        .replace('{charged}', chargedUninvoicedCount)
-        .replace('{unbilled}', unbilledUninvoicedCount);
-    } else if (chargedUninvoicedCount > 0) {
-      pendingSub = t('finances.eff_pending_charged', '{count} abgerechnete Sessions ohne Rechnung')
-        .replace('{count}', chargedUninvoicedCount);
-    } else {
-      pendingSub = t('finances.eff_pending_unbilled', '{count} gespielte Sessions ohne Abrechnung/Rechnung')
-        .replace('{count}', unbilledUninvoicedCount);
-    }
-  }
-
   const cashGap = teamCash - netPlayerBalances;
   const manualDebits = txs.filter(tx => !tx.credit && !tx.sessionId).reduce((s, tx) => s + parseFloat(tx.amount || 0), 0);
   const unlinkedExpenses = exps
@@ -2277,70 +2254,83 @@ function renderTeamFinanceSummary() {
   const unexplainedDiff = cashGap - chargedUninvoicedSum;
   const isBalanced = Math.abs(unexplainedDiff) < 0.01;
 
-  const cashClass = teamCash < 0 ? 'neg' : teamCash === 0 ? '' : 'pos';
-  const effClass = effectiveCash < 0 ? 'neg' : effectiveCash === 0 ? '' : 'pos';
-  const pendClass = pendingTotal > 0 ? 'warn' : '';
+  return {
+    totalCredits, totalDebits, totalExpenses, teamCash, netPlayerBalances,
+    chargedUninvoicedCount, chargedUninvoicedSum, unbilledUninvoicedCount, unbilledUninvoicedSum,
+    pendingTotal, pendingCount, effectiveCash,
+    cashGap, manualDebits, unlinkedExpenses, unexplainedDiff, isBalanced
+  };
+}
 
-  const openLinkHtml = pendingCount > 0
-    ? `<button type="button" class="btn-nav" style="font-size:11px;padding:2px 6px" onclick="showView('billing');setBillingTab('uninvoiced')">${esc(t('finances.eff_open_link', 'Rechnung offen ({count})').replace('{count}', pendingCount))} <i data-lucide="arrow-up-right" style="width:12px;height:12px"></i></button>`
-    : '';
+function renderTeamFinanceSummary(metrics) {
+  const sumEl = document.getElementById('fin-team-summary');
+  if (!sumEl) return;
+  if (finDimension !== 'team') {
+    sumEl.style.display = 'none';
+    return;
+  }
+  sumEl.style.display = '';
 
-  let reconHtml = '';
-  if (isBalanced) {
-    reconHtml = `<div class="fin-recon-bar ok" id="fin-recon-status" data-status="ok">
+  const m = metrics || computeTeamFinanceMetrics();
+
+  if (m.isBalanced) {
+    sumEl.innerHTML = `<div class="fin-recon-bar ok" id="fin-recon-status" data-status="ok">
       <div class="fin-recon-main"><i data-lucide="check-circle-2" style="width:15px;height:15px;flex-shrink:0"></i><span>${esc(t('finances.recon_ok', 'Abgeglichen · OK (0,00 € Differenz)'))}</span></div>
       <div class="fin-recon-detail">${esc(t('finances.recon_ok_detail', 'Teamkasse − Spielerguthaben entspricht offenen Rechnungen'))}</div>
     </div>`;
   } else {
-    const diffFormatted = (unexplainedDiff > 0 ? '+' : '') + fmtE(unexplainedDiff);
+    const diffFormatted = (m.unexplainedDiff > 0 ? '+' : '') + fmtE(m.unexplainedDiff);
     let detailStr = t('finances.recon_warn_detail', 'Teamkasse − Spielerguthaben: {gap} · Abgerechnet ohne Rechnung: {uninvoiced}')
-      .replace('{gap}', fmtE(cashGap))
-      .replace('{uninvoiced}', fmtE(chargedUninvoicedSum));
-    if (manualDebits > 0 || unlinkedExpenses > 0) {
+      .replace('{gap}', fmtE(m.cashGap))
+      .replace('{uninvoiced}', fmtE(m.chargedUninvoicedSum));
+    if (m.manualDebits > 0 || m.unlinkedExpenses > 0) {
       detailStr += ' · ' + t('finances.recon_warn_unlinked', 'Ohne Session: +{manual} / –{expenses}')
-        .replace('{manual}', fmtE(manualDebits))
-        .replace('{expenses}', fmtE(unlinkedExpenses));
+        .replace('{manual}', fmtE(m.manualDebits))
+        .replace('{expenses}', fmtE(m.unlinkedExpenses));
     }
-    reconHtml = `<div class="fin-recon-bar warn" id="fin-recon-status" data-status="warn">
+    sumEl.innerHTML = `<div class="fin-recon-bar warn" id="fin-recon-status" data-status="warn">
       <div class="fin-recon-main"><i data-lucide="alert-triangle" style="width:15px;height:15px;flex-shrink:0"></i><span>${esc(t('finances.recon_warn', 'Plausibilitäts-Warnung: Ungeklärte Differenz von {diff}').replace('{diff}', diffFormatted))}</span></div>
       <div class="fin-recon-detail">${esc(detailStr)}</div>
     </div>`;
   }
-
-  const cashBreakdownSub = t('finances.eff_cash_actual_breakdown', '+{in} Einzahlungen · –{out} Court-Kosten')
-    .replace('{in}', fmtE(totalCredits))
-    .replace('{out}', fmtE(totalExpenses));
-
-  sumEl.innerHTML = `<div class="fin-eff-grid">
-    <div class="fin-eff-item">
-      <div class="fin-eff-lbl">${esc(t('finances.eff_cash_actual', 'Kassenstand (Ist)'))}</div>
-      <div class="fin-eff-val ${cashClass}">${fmtE(teamCash)}</div>
-      <div class="fin-eff-sub">${esc(cashBreakdownSub)}</div>
-    </div>
-    <div class="fin-eff-item">
-      <div class="fin-eff-lbl">${esc(t('finances.eff_pending_invoices', 'Ausstehende Court-Kosten'))}</div>
-      <div class="fin-eff-val ${pendClass}"><span>${pendingTotal > 0 ? '–' + fmtE(pendingTotal) : fmtE(0)}</span>${openLinkHtml}</div>
-      <div class="fin-eff-sub">${esc(pendingSub)}</div>
-    </div>
-    <div class="fin-eff-item">
-      <div class="fin-eff-lbl">${esc(t('finances.eff_available', 'Effektiv verfügbar'))}</div>
-      <div class="fin-eff-val ${effClass}">${fmtE(effectiveCash)}</div>
-      <div class="fin-eff-sub">${esc(t('finances.eff_available_sub', 'Nach offenen Betreiber-Rechnungen'))}</div>
-    </div>
-  </div>${reconHtml}`;
 }
 
 function renderKPIs() {
   const kpiEl = document.getElementById('kpi-container');
   if (!kpiEl) return;
+  kpiEl.style.display = '';
 
   if (finDimension === 'team') {
-    // Außenverhältnis (Teamkasse): die 3 Kern-Kennzahlen + Plausibilitätszeile sitzen in #fin-team-summary
-    kpiEl.style.display = 'none';
-    kpiEl.innerHTML = '';
-    renderTeamFinanceSummary();
+    const m = computeTeamFinanceMetrics();
+    const pendingSubHtml = m.pendingCount > 0
+      ? `<button type="button" class="kpi-sub-link" onclick="showView('billing');setBillingTab('uninvoiced')">${esc(t('finances.eff_open_link', 'Rechnung offen ({count})').replace('{count}', m.pendingCount))} <i data-lucide="arrow-up-right" style="width:11px;height:11px"></i></button>`
+      : esc(t('finances.eff_pending_none', 'Alle gespielten Sessions fakturiert'));
+
+    const teamKpis = [
+      {
+        l: esc(t('finances.eff_cash_actual', 'Kassenstand (Ist)')),
+        v: fmtE(m.teamCash),
+        c: m.teamCash < 0 ? 'neg' : m.teamCash === 0 ? '' : 'pos',
+        s: esc(m.teamCash < 0 ? t('dashboard.kpi_cashflow_advance') : t('dashboard.kpi_cashflow_covered'))
+      },
+      {
+        l: esc(t('finances.eff_pending_invoices', 'Ausstehende Court-Kosten')),
+        v: m.pendingTotal > 0 ? '–' + fmtE(m.pendingTotal) : fmtE(0),
+        c: m.pendingTotal > 0 ? 'warn' : '',
+        s: pendingSubHtml
+      },
+      {
+        l: esc(t('finances.eff_available', 'Effektiv verfügbar')),
+        v: fmtE(m.effectiveCash),
+        c: m.effectiveCash < 0 ? 'neg' : m.effectiveCash === 0 ? '' : 'pos',
+        s: esc(t('finances.eff_available_sub', 'Nach offenen Betreiber-Rechnungen'))
+      }
+    ];
+
+    kpiEl.innerHTML = teamKpis.map(k =>
+      `<div class="kpi"><div class="kpi-lbl">${k.l}</div><div class="kpi-val ${k.c}">${k.v}</div><div class="kpi-sub">${k.s}</div></div>`).join('');
+    renderTeamFinanceSummary(m);
   } else {
-    kpiEl.style.display = '';
     renderTeamFinanceSummary();
     // Innenverhältnis (Spieler-Guthaben / Session-Verbrauch)
     const sel = document.getElementById('hist-filter');
@@ -5732,21 +5722,31 @@ function renderMyTransactions() {
   const totalDeposits = (S.players || []).reduce((sum, p) => sum + parseFloat(p.totalDeposits || 0), 0);
   const totalExpenses = (S.expenses || []).reduce((sum, e) => sum + parseFloat(e.amount || 0), 0);
   const teamKasse = totalDeposits - totalExpenses;
+  const pendingSessions = getLikelyUninvoicedSessions();
+  const pendingCost = pendingSessions.reduce((sum, s) => sum + getSessionExpectedInvoiceCost(s), 0);
+  const effectiveTeamKasse = teamKasse - pendingCost;
   const poolEl = document.getElementById('my-group-pool');
   if (poolEl && S.cfg.show_team_pool === '0') {
     poolEl.style.display = 'none';
     poolEl.innerHTML = '';
   } else if (poolEl) {
     poolEl.style.display = '';
+    const effColor = effectiveTeamKasse >= 0 ? 'var(--pri)' : 'var(--err)';
+    const cashColor = teamKasse >= 0 ? 'var(--tx)' : 'var(--err)';
+    const pendColor = pendingCost > 0 ? 'var(--gld)' : 'var(--txm)';
     poolEl.innerHTML = `
-      <div class="group-pool-text" style="width: 100%; text-align: center; font-size: var(--text-lg); font-weight: 800; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp1);">
-        <div style="display: flex; align-items: center; justify-content: center; gap: var(--sp2);">
-          <i data-lucide="piggy-bank" style="color: var(--pri); width: 20px; height: 20px;"></i>
-          <span>${t('timeline.team_kasse')}</span>
-          <strong style="font-size: var(--text-lg); color: ${teamKasse >= 0 ? '#007a5a' : 'var(--err)'}">${fmtE(teamKasse)}</strong>
+      <div class="group-pool-rows">
+        <div class="group-pool-row">
+          <span class="group-pool-lbl"><i data-lucide="piggy-bank" style="color:var(--pri);width:16px;height:16px;flex-shrink:0"></i>${esc(t('timeline.team_kasse'))}</span>
+          <strong class="group-pool-val" style="color:${cashColor}">${fmtE(teamKasse)}</strong>
         </div>
-        <div style="font-size: var(--text-xs); color: var(--txm); font-weight: 500; max-width: 440px; line-height: 1.4; margin-top: var(--sp1);">
-          ${t('timeline.team_kasse_desc')}
+        <div class="group-pool-row group-pool-row--sub">
+          <span class="group-pool-lbl">${esc(t('finances.eff_pending_invoices', 'Ausstehende Court-Kosten'))}</span>
+          <span class="group-pool-val" style="color:${pendColor}">${pendingCost > 0 ? '–' + fmtE(pendingCost) : fmtE(0)}</span>
+        </div>
+        <div class="group-pool-row group-pool-row--total">
+          <span class="group-pool-lbl">${esc(t('finances.eff_available', 'Effektiv verfügbar'))}</span>
+          <strong class="group-pool-val" style="color:${effColor}">${fmtE(effectiveTeamKasse)}</strong>
         </div>
       </div>
     `;
@@ -5980,6 +5980,55 @@ function formatICSDatetime(date) {
 // ADMIN – HISTORY
 // ════════════════════════════════════════
 function downloadHistoryCSV() {
+  if (finDimension === 'team') {
+    const entries = [];
+    if (teamFilter === 'all' || teamFilter === 'credits') {
+      (S.transactions || []).filter(tx => tx.credit).forEach(tx => {
+        const p = tx.playerId === '_deleted_' ? null : S.players.find(x => x.id === tx.playerId);
+        entries.push({
+          date: tx.date || '',
+          sortKey: (tx.date || '') + '|' + (tx.createdAt || ''),
+          who: p ? p.name : t('misc.deleted'),
+          type: t('transactions.credit_type'),
+          amount: Math.abs(parseFloat(tx.amount || 0)),
+          sign: '+',
+          note: formatTxNotePlain(tx) || ''
+        });
+      });
+    }
+    if (teamFilter === 'all' || teamFilter === 'expenses') {
+      (S.expenses || []).forEach(ex => {
+        const payer = ex.paidBy ? S.players.find(x => x.id === ex.paidBy) : null;
+        entries.push({
+          date: ex.date || '',
+          sortKey: (ex.date || '') + '|' + (ex.createdAt || ''),
+          who: payer ? payer.name : t('finances.tab_team', 'Teamkasse'),
+          type: t('history.kpi_expenses', 'Court-Kosten'),
+          amount: Math.abs(parseFloat(ex.amount || 0)),
+          sign: '-',
+          note: ex.note || ''
+        });
+      });
+    }
+    entries.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+
+    const rows = [[t('transactions.csv_date'), t('transactions.csv_player'), t('transactions.csv_type'), t('transactions.csv_amount'), t('transactions.csv_note')]];
+    for (const e of entries) {
+      const betrag = e.sign + ' ' + e.amount.toFixed(2).replace('.', localeUsesComma() ? ',' : '.') + ' ' + (S.cfg.currency || '€');
+      rows.push([e.date, e.who, e.type, betrag, e.note.replace(/;/g, ',')]);
+    }
+
+    const csv = '\uFEFF' + rows.map(r => r.join(';')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+    a.download = 'courtle-teamkasse.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(a.href);
+    return;
+  }
+
   const sel = document.getElementById('hist-filter');
   let txs = [...S.transactions].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   if (sel && sel.value) txs = txs.filter(t => t.playerId === sel.value);
@@ -6053,9 +6102,11 @@ function syncFinDimensionUI() {
   const teamTabs = document.getElementById('team-type-tabs');
   const playerTabs = document.getElementById('history-type-tabs');
   const rightControls = document.getElementById('fin-controls-right');
+  const playerFilter = document.getElementById('hist-filter');
   if (teamTabs) teamTabs.style.display = isTeam ? 'flex' : 'none';
   if (playerTabs) playerTabs.style.display = !isTeam ? 'flex' : 'none';
-  if (rightControls) rightControls.style.display = !isTeam ? 'flex' : 'none';
+  if (rightControls) rightControls.style.display = 'flex';
+  if (playerFilter) playerFilter.style.display = isTeam ? 'none' : '';
 
   const btnExp = document.getElementById('hist-btn-add-expense');
   const btnTx = document.getElementById('hist-btn-add-tx');

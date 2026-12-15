@@ -113,14 +113,14 @@ test.describe('Kassenbuch & API Improvements', () => {
 
     await page.evaluate(async () => { await loadState(); showView('history'); setFinDimension('team'); });
 
-    // Teamkasse Ist = 100, Pending = -20, Effective = 80, Reconciliation = OK; redundant #kpi-container hidden
-    await expect(page.locator('#kpi-container')).toBeHidden();
-    const summary = page.locator('#fin-team-summary');
-    await expect(summary).toBeVisible();
-    await expect(summary.locator('.fin-eff-item')).toHaveCount(3);
-    await expect(summary).toContainText('100,00');
-    await expect(summary).toContainText('20,00');
-    await expect(summary).toContainText('80,00');
+    // Teamkasse Ist = 100, Pending = -20, Effective = 80 in native #kpi-container; Reconciliation = OK in #fin-team-summary
+    const kpiContainer = page.locator('#kpi-container');
+    await expect(kpiContainer).toBeVisible();
+    await expect(kpiContainer.locator('.kpi')).toHaveCount(3);
+    await expect(kpiContainer).toContainText('100,00');
+    await expect(kpiContainer).toContainText('20,00');
+    await expect(kpiContainer).toContainText('80,00');
+    await expect(page.locator('#hist-btn-csv')).toBeVisible();
     await expect(page.locator('#fin-recon-status')).toHaveAttribute('data-status', 'ok');
 
     // Now add a duplicate/overpaid expense of 50 EUR linked to that session -> unexplained diff = -30 EUR
