@@ -2770,7 +2770,7 @@ body:has(.pin-modal-overlay.open) {
   color: var(--txm);
 }
 .fin-eff-val {
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: 800;
   font-variant-numeric: tabular-nums lining-nums;
   color: var(--tx);

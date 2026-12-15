@@ -113,9 +113,11 @@ test.describe('Kassenbuch & API Improvements', () => {
 
     await page.evaluate(async () => { await loadState(); showView('history'); setFinDimension('team'); });
 
-    // Teamkasse Ist = 100, Pending = -20, Effective = 80, Reconciliation = OK
+    // Teamkasse Ist = 100, Pending = -20, Effective = 80, Reconciliation = OK; redundant #kpi-container hidden
+    await expect(page.locator('#kpi-container')).toBeHidden();
     const summary = page.locator('#fin-team-summary');
     await expect(summary).toBeVisible();
+    await expect(summary.locator('.fin-eff-item')).toHaveCount(3);
     await expect(summary).toContainText('100,00');
     await expect(summary).toContainText('20,00');
     await expect(summary).toContainText('80,00');
