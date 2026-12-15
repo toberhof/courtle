@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:520
-const CLIENT_BUILD = 520;
+// built:521
+const CLIENT_BUILD = 521;
 let S = {
   players: [],
   transactions: [],
@@ -2215,6 +2215,117 @@ function bal(pid) {
   // Gib direkt das vom Server gelieferte Guthaben zurück
   return p && p.balance !== undefined ? parseFloat(p.balance) : 0;
 }
+function renderTeamFinanceSummary() {
+  const sumEl = document.getElementById('fin-team-summary');
+  if (!sumEl) return;
+  if (finDimension !== 'team') {
+    sumEl.style.display = 'none';
+    return;
+  }
+  sumEl.style.display = '';
+
+  const txs = S.transactions || [];
+  const exps = S.expenses || [];
+  const totalCredits = txs.filter(tx => tx.credit).reduce((s, tx) => s + parseFloat(tx.amount || 0), 0);
+  const totalDebits = txs.filter(tx => !tx.credit).reduce((s, tx) => s + parseFloat(tx.amount || 0), 0);
+  const totalExpenses = exps.reduce((s, ex) => s + parseFloat(ex.amount || 0), 0);
+
+  const teamCash = totalCredits - totalExpenses;
+  const netPlayerBalances = totalCredits - totalDebits;
+
+  const likelyUninvoiced = getLikelyUninvoicedSessions();
+  let chargedUninvoicedCount = 0;
+  let chargedUninvoicedSum = 0;
+  let unbilledUninvoicedCount = 0;
+  let unbilledUninvoicedSum = 0;
+
+  likelyUninvoiced.forEach(s => {
+    const cost = getSessionExpectedInvoiceCost(s);
+    if (s.charged) {
+      chargedUninvoicedCount++;
+      chargedUninvoicedSum += cost;
+    } else {
+      unbilledUninvoicedCount++;
+      unbilledUninvoicedSum += cost;
+    }
+  });
+
+  const pendingTotal = chargedUninvoicedSum + unbilledUninvoicedSum;
+  const pendingCount = likelyUninvoiced.length;
+  const effectiveCash = teamCash - pendingTotal;
+
+  let pendingSub = t('finances.eff_pending_none', 'Alle gespielten Sessions fakturiert');
+  if (pendingCount > 0) {
+    if (chargedUninvoicedCount > 0 && unbilledUninvoicedCount > 0) {
+      pendingSub = t('finances.eff_pending_mixed', '{charged} abgerechnet · {unbilled} offen/zurückgestellt')
+        .replace('{charged}', chargedUninvoicedCount)
+        .replace('{unbilled}', unbilledUninvoicedCount);
+    } else if (chargedUninvoicedCount > 0) {
+      pendingSub = t('finances.eff_pending_charged', '{count} abgerechnete Sessions ohne Rechnung')
+        .replace('{count}', chargedUninvoicedCount);
+    } else {
+      pendingSub = t('finances.eff_pending_unbilled', '{count} gespielte Sessions ohne Abrechnung/Rechnung')
+        .replace('{count}', unbilledUninvoicedCount);
+    }
+  }
+
+  const cashGap = teamCash - netPlayerBalances;
+  const manualDebits = txs.filter(tx => !tx.credit && !tx.sessionId).reduce((s, tx) => s + parseFloat(tx.amount || 0), 0);
+  const unlinkedExpenses = exps
+    .filter(ex => (!Array.isArray(ex.sessionIds) || ex.sessionIds.length === 0) && !ex.sessionId)
+    .reduce((s, ex) => s + parseFloat(ex.amount || 0), 0);
+  const unexplainedDiff = cashGap - chargedUninvoicedSum;
+  const isBalanced = Math.abs(unexplainedDiff) < 0.01;
+
+  const cashClass = teamCash < 0 ? 'neg' : teamCash === 0 ? '' : 'pos';
+  const effClass = effectiveCash < 0 ? 'neg' : effectiveCash === 0 ? '' : 'pos';
+  const pendClass = pendingTotal > 0 ? 'warn' : '';
+
+  const openLinkHtml = pendingCount > 0
+    ? `<button type="button" class="btn-nav" style="font-size:11px;padding:2px 6px" onclick="showView('billing');setBillingTab('uninvoiced')">${esc(t('finances.eff_open_link', 'Rechnung offen ({count})').replace('{count}', pendingCount))} <i data-lucide="arrow-up-right" style="width:12px;height:12px"></i></button>`
+    : '';
+
+  let reconHtml = '';
+  if (isBalanced) {
+    reconHtml = `<div class="fin-recon-bar ok" id="fin-recon-status" data-status="ok">
+      <div class="fin-recon-main"><i data-lucide="check-circle-2" style="width:15px;height:15px;flex-shrink:0"></i><span>${esc(t('finances.recon_ok', 'Abgeglichen · OK (0,00 € Differenz)'))}</span></div>
+      <div class="fin-recon-detail">${esc(t('finances.recon_ok_detail', 'Teamkasse − Spielerguthaben entspricht offenen Rechnungen'))}</div>
+    </div>`;
+  } else {
+    const diffFormatted = (unexplainedDiff > 0 ? '+' : '') + fmtE(unexplainedDiff);
+    let detailStr = t('finances.recon_warn_detail', 'Teamkasse − Spielerguthaben: {gap} · Abgerechnet ohne Rechnung: {uninvoiced}')
+      .replace('{gap}', fmtE(cashGap))
+      .replace('{uninvoiced}', fmtE(chargedUninvoicedSum));
+    if (manualDebits > 0 || unlinkedExpenses > 0) {
+      detailStr += ' · ' + t('finances.recon_warn_unlinked', 'Ohne Session: +{manual} / –{expenses}')
+        .replace('{manual}', fmtE(manualDebits))
+        .replace('{expenses}', fmtE(unlinkedExpenses));
+    }
+    reconHtml = `<div class="fin-recon-bar warn" id="fin-recon-status" data-status="warn">
+      <div class="fin-recon-main"><i data-lucide="alert-triangle" style="width:15px;height:15px;flex-shrink:0"></i><span>${esc(t('finances.recon_warn', 'Plausibilitäts-Warnung: Ungeklärte Differenz von {diff}').replace('{diff}', diffFormatted))}</span></div>
+      <div class="fin-recon-detail">${esc(detailStr)}</div>
+    </div>`;
+  }
+
+  sumEl.innerHTML = `<div class="fin-eff-grid">
+    <div class="fin-eff-item">
+      <div class="fin-eff-lbl">${esc(t('finances.eff_cash_actual', 'Kassenstand (Ist)'))}</div>
+      <div class="fin-eff-val ${cashClass}">${fmtE(teamCash)}</div>
+      <div class="fin-eff-sub">${esc(t('finances.eff_cash_actual_sub', 'Einzahlungen − bezahlte Court-Kosten'))}</div>
+    </div>
+    <div class="fin-eff-item">
+      <div class="fin-eff-lbl">${esc(t('finances.eff_pending_invoices', 'Ausstehende Court-Kosten'))}</div>
+      <div class="fin-eff-val ${pendClass}"><span>${pendingTotal > 0 ? '–' + fmtE(pendingTotal) : fmtE(0)}</span>${openLinkHtml}</div>
+      <div class="fin-eff-sub">${esc(pendingSub)}</div>
+    </div>
+    <div class="fin-eff-item">
+      <div class="fin-eff-lbl">${esc(t('finances.eff_available', 'Effektiv verfügbar'))}</div>
+      <div class="fin-eff-val ${effClass}">${fmtE(effectiveCash)}</div>
+      <div class="fin-eff-sub">${esc(t('finances.eff_available_sub', 'Nach offenen Betreiber-Rechnungen'))}</div>
+    </div>
+  </div>${reconHtml}`;
+}
+
 function renderKPIs() {
   const kpiEl = document.getElementById('kpi-container');
   if (!kpiEl) return;
@@ -2233,7 +2344,9 @@ function renderKPIs() {
 
     kpiEl.innerHTML = expensesKpis.map(k =>
       `<div class="kpi"><div class="kpi-lbl">${k.l}</div><div class="kpi-val ${k.c}">${k.v}</div><div class="kpi-sub">${k.s}</div></div>`).join('');
+    renderTeamFinanceSummary();
   } else {
+    renderTeamFinanceSummary();
     // Innenverhältnis (Spieler-Guthaben / Session-Verbrauch)
     const sel = document.getElementById('hist-filter');
     const filterPid = sel ? sel.value : '';
@@ -5807,11 +5920,11 @@ function downloadMyTransactionsCSV() {
     .filter(t => (t.playerId || t.player_id) == guestId)
     .sort((a, b) => (b.createdAt || b.created_at || '').localeCompare(a.createdAt || a.created_at || ''));
   const rows = [[t('transactions.csv_date'), t('transactions.csv_type'), t('transactions.csv_amount'), t('transactions.csv_note')]];
-  for (const t of txs) {
-    const typ = t.credit ? t('transactions.credit_type') : t('transactions.debit_type');
-    const betrag = (t.credit ? '+' : '-') + ' ' + Math.abs(t.amount).toFixed(2).replace('.', localeUsesComma() ? ',' : '.') + ' ' + (S.cfg.currency || '€');
-    const plainNote = formatTxNotePlain(t);
-    rows.push([t.date, typ, betrag, (plainNote || '').replace(/;/g, ',')]);
+  for (const tx of txs) {
+    const typ = tx.credit ? t('transactions.credit_type') : t('transactions.debit_type');
+    const betrag = (tx.credit ? '+' : '-') + ' ' + Math.abs(tx.amount).toFixed(2).replace('.', localeUsesComma() ? ',' : '.') + ' ' + (S.cfg.currency || '€');
+    const plainNote = formatTxNotePlain(tx);
+    rows.push([tx.date, typ, betrag, (plainNote || '').replace(/;/g, ',')]);
   }
   const csv = '\uFEFF' + rows.map(r => r.join(';')).join('\n');
   const a = document.createElement('a');
@@ -5877,14 +5990,14 @@ function downloadHistoryCSV() {
   if (sel && sel.value) txs = txs.filter(t => t.playerId === sel.value);
 
   const rows = [[t('transactions.csv_date'), t('transactions.csv_player'), t('transactions.csv_type'), t('transactions.csv_amount'), t('transactions.csv_note')]];
-  for (const t of txs) {
-    const p = t.playerId === '_deleted_' ? null : S.players.find(x => x.id === t.playerId);
+  for (const tx of txs) {
+    const p = tx.playerId === '_deleted_' ? null : S.players.find(x => x.id === tx.playerId);
     const pname = p ? p.name : t('misc.deleted');
-    const typ = t.credit ? t('transactions.credit_type') : t('transactions.debit_type');
-    const betrag = (t.credit ? '+' : '-') + ' ' + Math.abs(t.amount).toFixed(2).replace('.', localeUsesComma() ? ',' : '.') + ' ' + (S.cfg.currency || '€');
-    const plainNote = formatTxNotePlain(t);
+    const typ = tx.credit ? t('transactions.credit_type') : t('transactions.debit_type');
+    const betrag = (tx.credit ? '+' : '-') + ' ' + Math.abs(tx.amount).toFixed(2).replace('.', localeUsesComma() ? ',' : '.') + ' ' + (S.cfg.currency || '€');
+    const plainNote = formatTxNotePlain(tx);
     rows.push([
-      t.date,
+      tx.date,
       pname,
       typ,
       betrag,
@@ -5956,8 +6069,10 @@ function syncFinDimensionUI() {
 
   const expContainer = document.getElementById('expenses-container');
   const histList = document.getElementById('history-list');
+  const sumEl = document.getElementById('fin-team-summary');
   if (expContainer) expContainer.style.display = isTeam ? 'flex' : 'none';
   if (histList) histList.style.display = !isTeam ? 'flex' : 'none';
+  if (sumEl) sumEl.style.display = isTeam ? '' : 'none';
 }
 
 function setFinDimension(dim) {

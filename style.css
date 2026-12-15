@@ -2740,6 +2740,103 @@ body:has(.pin-modal-overlay.open) {
 }
 
 /* ── EXPENSES & HISTORY VIEWS ── */
+.fin-team-summary {
+  background: var(--sur);
+  border: 1px solid oklch(from var(--tx) l c h / .09);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh-sm);
+  overflow: hidden;
+}
+.fin-eff-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+}
+.fin-eff-item {
+  padding: var(--sp3) var(--sp4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fin-eff-item + .fin-eff-item {
+  border-left: 1px solid var(--bor);
+}
+.fin-eff-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--txm);
+}
+.fin-eff-val {
+  font-size: var(--text-md);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--tx);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp2);
+}
+.fin-eff-val.pos { color: var(--pri); }
+.fin-eff-val.neg { color: var(--err); }
+.fin-eff-val.warn { color: var(--gld); }
+.fin-eff-sub {
+  font-size: 11px;
+  color: var(--txm);
+  line-height: 1.35;
+}
+.fin-recon-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp2);
+  flex-wrap: wrap;
+  padding: var(--sp2_5) var(--sp4);
+  border-top: 1px solid var(--bor);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.fin-recon-bar.ok {
+  background: oklch(from var(--suc) l c h / .05);
+  color: var(--txm);
+}
+.fin-recon-bar.warn {
+  background: oklch(from var(--err) l c h / .08);
+  border-top-color: oklch(from var(--err) l c h / .25);
+  color: var(--err);
+}
+.fin-recon-main {
+  display: flex;
+  align-items: center;
+  gap: var(--sp2);
+  font-weight: 700;
+}
+.fin-recon-bar.ok .fin-recon-main { color: var(--suc); }
+.fin-recon-bar.warn .fin-recon-main { color: var(--err); }
+.fin-recon-detail {
+  font-size: 11px;
+  color: var(--txm);
+}
+.fin-recon-bar.warn .fin-recon-detail {
+  color: var(--tx);
+}
+@media (max-width: 640px) {
+  .fin-eff-grid {
+    grid-template-columns: 1fr;
+  }
+  .fin-eff-item + .fin-eff-item {
+    border-left: none;
+    border-top: 1px solid var(--bor);
+  }
+  .fin-eff-item {
+    padding: var(--sp2_5) var(--sp3);
+  }
+  .fin-recon-bar {
+    padding: var(--sp2_5) var(--sp3);
+  }
+}
 .fin-controls-bar {
   display: flex;
   align-items: center;
