@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:521
-const CLIENT_BUILD = 521;
+// built:522
+const CLIENT_BUILD = 522;
 let S = {
   players: [],
   transactions: [],
@@ -2307,11 +2307,15 @@ function renderTeamFinanceSummary() {
     </div>`;
   }
 
+  const cashBreakdownSub = t('finances.eff_cash_actual_breakdown', '+{in} Einzahlungen · –{out} Court-Kosten')
+    .replace('{in}', fmtE(totalCredits))
+    .replace('{out}', fmtE(totalExpenses));
+
   sumEl.innerHTML = `<div class="fin-eff-grid">
     <div class="fin-eff-item">
       <div class="fin-eff-lbl">${esc(t('finances.eff_cash_actual', 'Kassenstand (Ist)'))}</div>
       <div class="fin-eff-val ${cashClass}">${fmtE(teamCash)}</div>
-      <div class="fin-eff-sub">${esc(t('finances.eff_cash_actual_sub', 'Einzahlungen − bezahlte Court-Kosten'))}</div>
+      <div class="fin-eff-sub">${esc(cashBreakdownSub)}</div>
     </div>
     <div class="fin-eff-item">
       <div class="fin-eff-lbl">${esc(t('finances.eff_pending_invoices', 'Ausstehende Court-Kosten'))}</div>
@@ -2331,21 +2335,12 @@ function renderKPIs() {
   if (!kpiEl) return;
 
   if (finDimension === 'team') {
-    // Außenverhältnis (Teamkasse / Betreiber-Zahlungen)
-    const totalPaid = (S.transactions || []).filter(t => t.credit).reduce((s, t) => s + t.amount, 0);
-    const exp = (S.expenses || []).reduce((s, x) => s + x.amount, 0);
-    const cf = totalPaid - exp;
-
-    const expensesKpis = [
-      { l: t('dashboard.kpi_payments'), v: '+' + fmtE(totalPaid), c: 'pos', s: t('dashboard.kpi_payments_sub') },
-      { l: t('history.kpi_expenses', 'Court-Kosten'), v: '–' + fmtE(exp), c: 'neg', s: t('expenses.kpi_sub') },
-      { l: t('history.kpi_team_kasse', 'Echte Teamkasse'), v: fmtE(cf), c: cf < 0 ? 'neg' : cf === 0 ? '' : 'pos', s: cf < 0 ? t('dashboard.kpi_cashflow_advance') : t('dashboard.kpi_cashflow_covered') },
-    ];
-
-    kpiEl.innerHTML = expensesKpis.map(k =>
-      `<div class="kpi"><div class="kpi-lbl">${k.l}</div><div class="kpi-val ${k.c}">${k.v}</div><div class="kpi-sub">${k.s}</div></div>`).join('');
+    // Außenverhältnis (Teamkasse): die 3 Kern-Kennzahlen + Plausibilitätszeile sitzen in #fin-team-summary
+    kpiEl.style.display = 'none';
+    kpiEl.innerHTML = '';
     renderTeamFinanceSummary();
   } else {
+    kpiEl.style.display = '';
     renderTeamFinanceSummary();
     // Innenverhältnis (Spieler-Guthaben / Session-Verbrauch)
     const sel = document.getElementById('hist-filter');
