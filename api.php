@@ -34,7 +34,7 @@ if (in_array($origin, $allowedOrigins, true)) {
     header('Access-Control-Allow-Origin: *');
 }
 header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Token');
+header('Access-Control-Allow-Headers: Content-Type, X-Token, Authorization');
 header('Access-Control-Expose-Headers: X-DB-Init');
 
 // Preflight-Anfragen (OPTIONS) sofort beantworten
@@ -1692,9 +1692,36 @@ function notify_deposit_received(PDO $db, string $playerId, float $amount, strin
 }
 
 // ── Auth ──
-function token_valid(bool $require_admin = false): bool {
+function get_request_token(): string {
     $token = $_SERVER['HTTP_X_TOKEN'] ?? '';
+    if ($token !== '') return trim($token);
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    if ($auth === '' && function_exists('getallheaders')) {
+        foreach (getallheaders() as $k => $v) {
+            $kl = strtolower((string)$k);
+            if ($kl === 'x-token' && trim((string)$v) !== '') return trim((string)$v);
+            if ($kl === 'authorization') { $auth = (string)$v; break; }
+        }
+    }
+    if ($auth !== '' && stripos($auth, 'Bearer ') === 0) {
+        return trim(substr($auth, 7));
+    }
+    return '';
+}
+function is_readonly_token(?string $token = null): bool {
+    $expected = trim((string)(getenv('COURTLE_READONLY_TOKEN') ?: ''));
+    if ($expected === '') return false;
+    $tok = $token ?? get_request_token();
+    if ($tok === '') return false;
+    return hash_equals($expected, $tok);
+}
+function token_valid(bool $require_admin = false): bool {
+    $token = get_request_token();
     if (!$token) return false;
+    if (is_readonly_token($token)) {
+        if ($require_admin) return false;
+        return (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET');
+    }
     $db = db();
     $stmt = $db->prepare("SELECT admin, exp FROM login_sessions WHERE token=?");
     $stmt->execute([$token]);
@@ -1732,6 +1759,15 @@ $maxRetries = 1;
 for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
     ob_start();
     try {
+        if (is_readonly_token()) {
+            $roAllowed = ['players', 'transactions', 'expenses', 'sessions', 'series', 'config', 'health'];
+            if ($method !== 'GET') {
+                err('Read-only token: write access forbidden.', 403);
+            }
+            if (!in_array($resource, $roAllowed, true) || ($resource === 'players' && $id)) {
+                err('Read-only token: endpoint forbidden.', 403);
+            }
+        }
         match(true) {
             // ── Auth ──
             $resource === 'auth' && $method === 'POST' => handle_auth(),
@@ -2116,9 +2152,9 @@ function handle_tx_list(): void {
     $token = $_SERVER['HTTP_X_TOKEN'] ?? '';
     $db    = db();
     
-    // Prüfen, ob der Token zu einem Admin gehört
-    if (token_valid(true)) { 
-        // Admin: Darf alles sehen
+    // Prüfen, ob der Token zu einem Admin oder Read-Only-API-Token gehört
+    if (token_valid(true) || is_readonly_token()) { 
+        // Admin / Read-Only Token: Darf alle Transaktionen sehen
         $stmt = $db->query("SELECT * FROM transactions ORDER BY created_at DESC");
     } else {
         // Normaler Spieler: Nur eigene Transaktionen
@@ -2607,9 +2643,16 @@ function handle_expense_update(string $id): void {
     $b = body();
     $amt = (float)($b['amount'] ?? 0);
     if ($amt <= 0) err('Invalid amount.');
-    $paidBy = array_key_exists('paid_by', $b) ? (!empty($b['paid_by']) ? (string)$b['paid_by'] : null) : null;
 
     $db = db();
+    $chk = $db->prepare("SELECT id, paid_by FROM expenses WHERE id=?");
+    $chk->execute([$id]);
+    $existing = $chk->fetch();
+    if (!$existing) err('Expense not found.', 404);
+    $paidBy = array_key_exists('paid_by', $b)
+        ? (!empty($b['paid_by']) ? (string)$b['paid_by'] : null)
+        : ($existing['paid_by'] ?? null);
+
     $db->exec('BEGIN IMMEDIATE');
     try {
         $stmt = $db->prepare("UPDATE expenses SET amount=?, date=?, note=?, paid_by=? WHERE id=?");
