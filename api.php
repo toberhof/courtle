@@ -144,6 +144,10 @@ function db(): PDO {
     if ($ver < 9) {
         migrate_v9_session_no_billing($pdo);
     }
+    $ver = (int)$pdo->query("SELECT value FROM config WHERE key='schema_version'")->fetchColumn();
+    if ($ver < 10) {
+        migrate_v10_session_series_id($pdo);
+    }
     return $pdo;
 }
 
@@ -160,6 +164,7 @@ function handle_system_init(): void {
     migrate_v7_player_notify_billing_deposit($db);
     migrate_v8_session_courts_count($db);
     migrate_v9_session_no_billing($db);
+    migrate_v10_session_series_id($db);
     json_out(['ok' => true, 'message' => 'Datenbank-Struktur erfolgreich geprüft und aktualisiert.']);
 }
 
@@ -251,7 +256,8 @@ function init_db(PDO $db): void {
         court_names TEXT,
         billing_deferred INTEGER DEFAULT 0,
         courts_count INTEGER DEFAULT NULL,
-        no_billing INTEGER DEFAULT 0
+        no_billing INTEGER DEFAULT 0,
+        series_id INTEGER DEFAULT NULL
     )");
     
     $db->exec("CREATE TABLE IF NOT EXISTS courts (
@@ -352,7 +358,8 @@ function init_db(PDO $db): void {
         "ALTER TABLE transactions ADD COLUMN session_id TEXT DEFAULT NULL",
         "ALTER TABLE sessions ADD COLUMN billing_deferred INTEGER DEFAULT 0",
         "ALTER TABLE sessions ADD COLUMN courts_count INTEGER DEFAULT NULL",
-        "ALTER TABLE sessions ADD COLUMN no_billing INTEGER DEFAULT 0"
+        "ALTER TABLE sessions ADD COLUMN no_billing INTEGER DEFAULT 0",
+        "ALTER TABLE sessions ADD COLUMN series_id INTEGER DEFAULT NULL"
     ];
 
     foreach ($migrations as $sql) {
@@ -468,6 +475,11 @@ function migrate_v8_session_courts_count(PDO $db): void {
 function migrate_v9_session_no_billing(PDO $db): void {
     try { $db->exec("ALTER TABLE sessions ADD COLUMN no_billing INTEGER DEFAULT 0"); } catch (Throwable $e) {}
     $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '9')")->execute();
+}
+
+function migrate_v10_session_series_id(PDO $db): void {
+    try { $db->exec("ALTER TABLE sessions ADD COLUMN series_id INTEGER DEFAULT NULL"); } catch (Throwable $e) {}
+    $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '10')")->execute();
 }
 
 function migrate_v3_tx_session_link(PDO $db): void {
@@ -669,6 +681,13 @@ function body(): array {
     return $raw ? (json_decode($raw, true) ?? []) : [];
 }
 function gid(): string { return bin2hex(random_bytes(8)); }
+
+function parse_series_session_id(string $idOrDate): array {
+    if (preg_match('/^series_(\d+)_(\d{4}-\d{2}-\d{2})$/', $idOrDate, $m)) {
+        return [(int)$m[1], $m[2]];
+    }
+    return [null, null];
+}
 
 function get_session_row(PDO $db, string $idOrDate): ?array {
     // 1. Direct match by UUID / id
@@ -2256,6 +2275,7 @@ function handle_sessions_list(): void {
             'courtNames'     => json_decode($s['court_names'] ?? '[]', true) ?: [],
             'billingDeferred'=> (bool)($s['billing_deferred'] ?? 0),
             'noBilling'      => (bool)($s['no_billing'] ?? 0),
+            'seriesId'       => isset($s['series_id']) && $s['series_id'] !== null ? (int)$s['series_id'] : null,
         ];
     }
     json_out($out);
@@ -2345,9 +2365,11 @@ function handle_session_update(string $idOrDate): void {
     $b  = body();
     $db = db();
 
+    [$seriesIdFromId, $dateFromId] = parse_series_session_id($idOrDate);
+
     $sess = get_session_row($db, $idOrDate);
     $sessId = $sess ? $sess['id'] : (is_uuid($idOrDate) ? $idOrDate : uuid_v4());
-    $sessDate = $sess ? $sess['date'] : ($b['date'] ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d')));
+    $sessDate = $sess ? $sess['date'] : ($b['date'] ?? ($dateFromId ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d'))));
 
     // Charged-Check vor allen Mutationen
     if ($sess && $sess['charged']) {
@@ -2383,8 +2405,9 @@ function handle_session_update(string $idOrDate): void {
                 $initialCourtsCount = (int)$matchedSeries['courts'];
             }
         }
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)")
+        $seriesId = isset($b['seriesId']) && $b['seriesId'] !== null ? (int)$b['seriesId'] : $seriesIdFromId;
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing, series_id)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
            ->execute([
                $sessId,
                $sessDate,
@@ -2397,7 +2420,8 @@ function handle_session_update(string $idOrDate): void {
                isset($b['courtNames']) && is_array($b['courtNames']) ? json_encode(array_values($b['courtNames'])) : '[]',
                !empty($b['billingDeferred']) ? 1 : 0,
                $initialCourtsCount,
-               !empty($b['noBilling']) ? 1 : 0
+               !empty($b['noBilling']) ? 1 : 0,
+               $seriesId
            ]);
     }
 
@@ -3275,7 +3299,8 @@ function handle_session_book(string $idOrDate): void {
         }
     }
 
-    $date = $sess ? $sess['date'] : ($b['date'] ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d')));
+    [$seriesIdFromId, $dateFromId] = parse_series_session_id($idOrDate);
+    $date = $sess ? $sess['date'] : ($b['date'] ?? ($dateFromId ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d'))));
     $sessId = $sess ? $sess['id'] : (is_uuid($idOrDate) ? $idOrDate : uuid_v4());
 
     $series = null;
@@ -3313,9 +3338,10 @@ function handle_session_book(string $idOrDate): void {
         $defaultCourts = (int)($db->query("SELECT value FROM config WHERE key='courts'")->fetchColumn() ?: 2);
         $initialCourtsCount = max((int)$ci + 1, (int)($series['courts'] ?? $defaultCourts));
 
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0)")
-           ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount]);
+        $seriesId = $seriesIdFromId ?? (isset($series['id']) ? (int)$series['id'] : null);
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing, series_id)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0, ?)")
+           ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount, $seriesId]);
     }
 
     $stmt = $db->prepare("SELECT player_id FROM courts WHERE session_id=? AND court_index=? AND slot_index=?");
@@ -3561,7 +3587,8 @@ function handle_session_join_waitlist(string $idOrDate): void {
     $performed_by = get_performer_id();
     
     $sess = get_session_row($db, $idOrDate);
-    $date = $sess ? $sess['date'] : ($b['date'] ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d')));
+    [$seriesIdFromId, $dateFromId] = parse_series_session_id($idOrDate);
+    $date = $sess ? $sess['date'] : ($b['date'] ?? ($dateFromId ?? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $idOrDate) ? $idOrDate : date('Y-m-d'))));
     $sessId = $sess ? $sess['id'] : (is_uuid($idOrDate) ? $idOrDate : uuid_v4());
 
     $series = null;
@@ -3594,9 +3621,10 @@ function handle_session_join_waitlist(string $idOrDate): void {
         $cn = $hasCustomCourtNames ? json_encode(array_values($b['courtNames'])) : ($series['court_names'] ?? '[]');
         $initialCourtsCount = (int)($series['courts'] ?? ($db->query("SELECT value FROM config WHERE key='courts'")->fetchColumn() ?: 2));
 
-        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing)
-            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0)")
-           ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount]);
+        $seriesId = $seriesIdFromId ?? (isset($series['id']) ? (int)$series['id'] : null);
+        $db->prepare("INSERT INTO sessions (id, date, charged, disabled_courts, waitlist, note, time_start, time_end, cancelled, location, price, cancel_hours, name, court_names, billing_deferred, courts_count, no_billing, series_id)
+            VALUES (?, ?, 0, '[]', '[]', '', ?, ?, 0, ?, ?, ?, ?, ?, 0, ?, 0, ?)")
+           ->execute([$sessId, $date, $timeStart, $timeEnd, $loc, $pr, $ch, $name, $cn, $initialCourtsCount, $seriesId]);
     }
 
     $stmt = $db->prepare("SELECT waitlist FROM sessions WHERE id=?");

@@ -1228,6 +1228,67 @@ test.describe('UI E2E Suite — Admin & Feature Flows', () => {
     await expect(page.locator('#view-sessions')).toHaveClass(/active/);
     await expect(page.locator('#sessions-container .sc-price-bubble.free').first()).toContainText('Kostenfrei');
   });
+
+  test('30 — Editing series session timeStart & timeEnd updates dashboard and avoids duplicate virtual session', async ({ page, request }) => {
+    const H = { 'Content-Type': 'application/json', 'X-Token': aToken };
+    const players = await (await request.get('/api.php/players', { headers: H })).json();
+
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    const tomorrow = d.toISOString().slice(0, 10);
+    const tomorrowDow = d.getDay();
+
+    await request.post('/api.php/series', {
+      headers: H,
+      data: {
+        name: 'Padel',
+        daysOfWeek: [tomorrowDow],
+        occurrences: 2,
+        timeStart: '19:00',
+        timeEnd: '21:00',
+        courts: 2,
+      },
+    });
+
+    // Materialize tomorrow's series session via booking (legacy-style without seriesId in payload)
+    await request.post(`/api.php/sessions/${tomorrow}/book`, {
+      headers: H,
+      data: { player_id: players[0].id, court_index: 0, slot_index: 0, date: tomorrow },
+    });
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+
+    // Dashboard initially shows 19:00–21:00
+    await expect(page.locator('#sessions-container .sc')).toHaveCount(2);
+    await expect(page.locator('#sessions-container .sc').first().locator('.sc-time-details')).toContainText('19:00–21:00');
+
+    // Open Session Manager for tomorrow and edit timeStart then timeEnd separately
+    await navigateAdmin(page, 'admin-plan');
+    await expect(page.locator('#view-admin-plan')).toHaveClass(/active/);
+    await page.locator('#plan-edit-toggle-btn').click();
+    await expect(page.locator('#plan-time-start')).toBeVisible();
+
+    await page.locator('#plan-time-start').fill('19:30');
+    await page.locator('#plan-time-start').dispatchEvent('change');
+    await expect(page.locator('#plan-save-indicator')).toHaveClass(/show/, { timeout: 5000 });
+
+    await page.locator('#plan-time-end').fill('21:30');
+    await page.locator('#plan-time-end').dispatchEvent('change');
+    await expect(page.locator('#admin-plan-header-dynamic')).toContainText('19:30–21:30', { timeout: 5000 });
+
+    // No duplicate tab in Session Manager for tomorrow
+    const tomorrowTabs = await page.evaluate((dt) => {
+      return getAllSessionsAdmin().filter(s => s.date === dt).length;
+    }, tomorrow);
+    expect(tomorrowTabs).toBe(1);
+
+    // Switch back to Main Dashboard WITHOUT reload: must show 19:30–21:30 and no duplicate card
+    await page.evaluate(() => showView('sessions'));
+    await expect(page.locator('#view-sessions')).toHaveClass(/active/);
+    await expect(page.locator('#sessions-container .sc')).toHaveCount(2);
+    await expect(page.locator('#sessions-container .sc').first().locator('.sc-time-details')).toContainText('19:30–21:30');
+  });
 });
 
 // ── Public booking flow: fresh login via welcome + PIN overlay ──

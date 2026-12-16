@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:523
-const CLIENT_BUILD = 523;
+// built:524
+const CLIENT_BUILD = 524;
 let S = {
   players: [],
   transactions: [],
@@ -121,6 +121,7 @@ async function persistSession(sess, interactionPids = []) {
       location:  sess.location  ?? null,
       price:     sess.price     ?? null,
       name:      sess.name      ?? null,
+      seriesId:  sess.seriesId  ?? null,
     });
     if (res && res.id) {
       sess.id = res.id;
@@ -365,63 +366,98 @@ function getRecurringSessionDates() {
   return [...allDates].sort();
 }
 
+function isSeriesOccurrenceCovered(series, date, enabledSeriesOnDate) {
+  const dbOnDate = (S.sessions || []).filter(s => s.date === date);
+  if (dbOnDate.length === 0) return false;
+
+  // 1. Direct seriesId match (for sessions linked to a series)
+  if (dbOnDate.some(s => s.seriesId === series.id)) return true;
+
+  const getEffTime = s => (s.timeStart || getSessionTime(s).start || '').replace(':', '');
+  const getSerTime = sr => (sr.timeStart || S.cfg.srtimestart || '19:00').replace(':', '');
+  const sTime = getSerTime(series);
+
+  // 2. Exact time match for legacy DB sessions without seriesId
+  if (dbOnDate.some(s => !s.seriesId && getEffTime(s) === sTime)) return true;
+
+  // 3. Single-series-on-date fallback: if only one enabled series falls on this date
+  //    and there is an unlinked DB session on this date (e.g. its time was edited),
+  //    treat this series occurrence as covered so no duplicate virtual session is created.
+  if (enabledSeriesOnDate.length === 1 && dbOnDate.some(s => !s.seriesId)) {
+    return true;
+  }
+  return false;
+}
+
+function getVirtualSeriesSessions(today) {
+  const virtuals = [];
+  if (S.cfg.sr_enabled === '0' || !S.series || !S.series.length) return virtuals;
+
+  const enabledSeries = S.series.filter(sr => sr.enabled);
+  const seriesDatesMap = new Map();
+  const dateToSeries = new Map();
+  for (const sr of enabledSeries) {
+    const dates = generateSeriesDates(sr).filter(d => d >= today);
+    seriesDatesMap.set(sr.id, dates);
+    for (const d of dates) {
+      if (!dateToSeries.has(d)) dateToSeries.set(d, []);
+      dateToSeries.get(d).push(sr);
+    }
+  }
+
+  const emittedKeys = new Set();
+  for (const series of enabledSeries) {
+    const dates = seriesDatesMap.get(series.id) || [];
+    for (const d of dates) {
+      const sTime = (series.timeStart || S.cfg.srtimestart || '19:00').replace(':', '');
+      const key = `${d}_${sTime}`;
+      if (emittedKeys.has(key)) continue;
+      const enabledOnDate = dateToSeries.get(d) || [];
+      if (isSeriesOccurrenceCovered(series, d, enabledOnDate)) continue;
+
+      virtuals.push({
+        id: `series_${series.id}_${d}`,
+        seriesId: series.id,
+        date: d,
+        courts: Array(series.courts || S.cfg.courts || 2).fill(null).map(() => [null,null,null,null]),
+        charged: false,
+        noBilling: false,
+        waitlist: [],
+        disabledCourts: [],
+        courtNames: series.courtNames ? [...series.courtNames] : [],
+        note: '',
+        timeStart: series.timeStart || null,
+        timeEnd: series.timeEnd || null,
+        cancelled: false,
+        location: series.location || S.cfg.srlocation || null,
+        price: series.price !== null && series.price !== undefined ? parseFloat(series.price) : null,
+        cancelHours: series.cancelHours !== null && series.cancelHours !== undefined ? parseFloat(series.cancelHours) : null,
+        name: series.name || null
+      });
+      emittedKeys.add(key);
+    }
+  }
+  return virtuals;
+}
+
 function getAllUpcomingSessions() {
   if (S.cfg.total_privacy_mode === '1' && !guestId) {
     return [];
   }
   const today = toDS(new Date());
   const sessions = [];
-  const coveredKeys = new Set();
 
   // 1. Existing DB sessions
   if (S.sessions && S.sessions.length) {
     for (const s of S.sessions) {
       if (s.date >= today && !s.cancelled) {
         sessions.push(s);
-        const effectiveTime = (s.timeStart || getSessionTime(s).start || '').replace(':','');
-        coveredKeys.add(`${s.date}_${effectiveTime}`);
       }
     }
   }
 
   // 2. Series virtual upcoming sessions
-  if (S.cfg.sr_enabled !== '0' && S.series && S.series.length) {
-    for (const series of S.series) {
-      if (!series.enabled) continue;
-      const dates = generateSeriesDates(series);
-      for (const d of dates) {
-        if (d >= today) {
-          const sTime = (series.timeStart || S.cfg.srtimestart || '19:00').replace(':','');
-          const isCancelled = S.sessions?.some(s => s.date === d && s.cancelled && (s.timeStart || getSessionTime(s).start || '').replace(':','') === sTime);
-          if (isCancelled) continue;
-
-          const key = `${d}_${sTime}`;
-          if (!coveredKeys.has(key)) {
-            sessions.push({
-              id: `series_${series.id}_${d}`,
-              seriesId: series.id,
-              date: d,
-              courts: Array(series.courts || S.cfg.courts || 2).fill(null).map(() => [null,null,null,null]),
-              charged: false,
-              noBilling: false,
-              waitlist: [],
-              disabledCourts: [],
-              courtNames: series.courtNames ? [...series.courtNames] : [],
-              note: '',
-              timeStart: series.timeStart || null,
-              timeEnd: series.timeEnd || null,
-              cancelled: false,
-              location: series.location || S.cfg.srlocation || null,
-              price: series.price !== null && series.price !== undefined ? parseFloat(series.price) : null,
-              cancelHours: series.cancelHours !== null && series.cancelHours !== undefined ? parseFloat(series.cancelHours) : null,
-              name: series.name || null
-            });
-            coveredKeys.add(key);
-          }
-        }
-      }
-    }
-  }
+  sessions.push(...getVirtualSeriesSessions(today));
 
   return sessions.sort((a, b) => {
     const cmp = a.date.localeCompare(b.date);
@@ -432,52 +468,17 @@ function getAllUpcomingSessions() {
 
 function getAllSessionsAdmin() {
   const sessions = [];
-  const coveredKeys = new Set();
 
   // 1. All DB sessions
   if (S.sessions && S.sessions.length) {
     for (const s of S.sessions) {
       sessions.push(s);
-      const effectiveTime = (s.timeStart || getSessionTime(s).start || '').replace(':','');
-      coveredKeys.add(`${s.date}_${effectiveTime}`);
     }
   }
 
   // 2. Series virtual upcoming sessions
   const today = toDS(new Date());
-  if (S.cfg.sr_enabled !== '0' && S.series && S.series.length) {
-    for (const series of S.series) {
-      if (!series.enabled) continue;
-      for (const d of generateSeriesDates(series)) {
-        if (d >= today) {
-          const sTime = (series.timeStart || S.cfg.srtimestart || '19:00').replace(':','');
-          const key = `${d}_${sTime}`;
-          if (!coveredKeys.has(key)) {
-            sessions.push({
-              id: `series_${series.id}_${d}`,
-              seriesId: series.id,
-              date: d,
-              courts: Array(series.courts || S.cfg.courts || 2).fill(null).map(() => [null,null,null,null]),
-              charged: false,
-              noBilling: false,
-              waitlist: [],
-              disabledCourts: [],
-              courtNames: series.courtNames ? [...series.courtNames] : [],
-              note: '',
-              timeStart: series.timeStart || null,
-              timeEnd: series.timeEnd || null,
-              cancelled: false,
-              location: series.location || S.cfg.srlocation || null,
-              price: series.price !== null && series.price !== undefined ? parseFloat(series.price) : null,
-              cancelHours: series.cancelHours !== null && series.cancelHours !== undefined ? parseFloat(series.cancelHours) : null,
-              name: series.name || null
-            });
-            coveredKeys.add(key);
-          }
-        }
-      }
-    }
-  }
+  sessions.push(...getVirtualSeriesSessions(today));
 
   return sessions.sort((a, b) => {
     const cmp = a.date.localeCompare(b.date);
@@ -1275,7 +1276,7 @@ function renderSessions() {
 
   const playerHash = S.players.map(p => p.emoji || '').join('');
   const hash = JSON.stringify([guestId, S.cfg.total_privacy_mode, playerHash, upcomingSessions.map(s => {
-    return [s.id || s.date, s.date, s.timeStart, s.courts, s.waitlist, s.note, s.location, s.charged, s.noBilling, s.disabledCourts, s.cancelled, s.courtNames];
+    return [s.id || s.date, s.date, s.timeStart, s.timeEnd, s.name, s.price, s.cancelHours, s.billingDeferred, s.courts, s.waitlist, s.note, s.location, s.charged, s.noBilling, s.disabledCourts, s.cancelled, s.courtNames];
   })]);
   if (window._lastSessionHash === hash) return;
   window._lastSessionHash = hash;
@@ -2765,6 +2766,10 @@ async function savePlanDetailsSilent() {
 
     const sess = getOrSess(planDate);
     const targetId = sess?.id || planDate;
+    if (typeof targetId === 'string' && targetId.startsWith('series_')) {
+      updates.date = sess.date;
+      if (sess.seriesId) updates.seriesId = sess.seriesId;
+    }
     const res = await apiFetch('PUT', '/sessions/' + targetId, updates);
     await loadState();
     _planDetailChanges = {};
