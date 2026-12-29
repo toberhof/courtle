@@ -63,11 +63,13 @@ async function createPlayersAndSession(request, count) {
 
 async function loginInBrowser(page, token, playerId) {
   await page.goto('/');
+  await page.waitForLoadState('networkidle');
   await page.evaluate(({ tok, pid }) => {
     localStorage.setItem('_tok', tok);
     localStorage.setItem('_guestId', pid);
   }, { tok: token, pid: playerId });
   await page.reload();
+  await page.waitForLoadState('networkidle');
   await expect(page.locator('#view-sessions')).toBeVisible();
   await expect(page.locator('#welcome-overlay')).not.toHaveClass(/open/);
   await expect(page.locator('#setup-overlay')).not.toHaveClass(/open/);
@@ -153,10 +155,14 @@ test.describe('Americano Tournament Mode', () => {
     }
     expect(pairChecks).toBe(28);
 
-    // Enter 15 for Team A in round 1 match 0 -> auto-complement sets Team B to 9
-    await page.fill('#tr-score-0-0-a', '15');
-    await page.locator('#tr-score-0-0-a').press('Tab');
-    await expect(page.locator('#tr-score-0-0-b')).toHaveValue('9');
+    // Tap score tile for Team A in round 1 match 0 -> pick 15 -> auto-complement sets Team B to 9
+    await page.click('#tr-score-0-0-a');
+    const scorePicker = page.locator('#mo-tr-score-picker');
+    await expect(scorePicker).toHaveClass(/open/);
+    await scorePicker.locator('.tr-score-opt[data-points="15"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-score-0-0-a')).toHaveText('15');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveText('9');
 
     // Reload and verify auto-save persistence
     await page.reload();
@@ -164,8 +170,8 @@ test.describe('Americano Tournament Mode', () => {
     await expect(resumeBtn).toBeVisible();
     await resumeBtn.click();
     await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
-    await expect(page.locator('#tr-score-0-0-a')).toHaveValue('15');
-    await expect(page.locator('#tr-score-0-0-b')).toHaveValue('9');
+    await expect(page.locator('#tr-score-0-0-a')).toHaveText('15');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveText('9');
 
     // Finish early -> confirm open matches -> close without saving -> confirm
     await page.click('#tr-finish-btn');
@@ -210,13 +216,18 @@ test.describe('Americano Tournament Mode', () => {
 
     await page.click('#tr-start-confirm-btn');
 
-    // Fill all 3 rounds (1 match each)
-    const scoresA = ['10', '12', '8'];
+    // Fill all 3 rounds (1 match each) using tap score picker
+    const scoresA = [10, 12, 8];
+    const scorePicker = page.locator('#mo-tr-score-picker');
     for (let r = 0; r < 3; r++) {
-      await page.fill(`#tr-score-${r}-0-a`, scoresA[r]);
-      await page.locator(`#tr-score-${r}-0-a`).press('Tab');
+      await page.click(`#tr-score-${r}-0-a`);
+      await expect(scorePicker).toHaveClass(/open/);
+      await scorePicker.locator(`.tr-score-opt[data-points="${scoresA[r]}"]`).click();
+      await expect(scorePicker).not.toHaveClass(/open/);
+      await expect(page.locator(`#tr-score-${r}-0-a`)).toHaveText(String(scoresA[r]));
+      await expect(page.locator(`#tr-score-${r}-0-b`)).toHaveText(String(16 - scoresA[r]));
       if (r < 2) {
-        await page.click('#mo-tournament button:has-text("Nächste Runde")');
+        await page.click('#tr-next-round-btn');
       }
     }
 
@@ -250,13 +261,14 @@ test.describe('Americano Tournament Mode', () => {
     await expect(resModal).toHaveClass(/open/);
     await page.click('#mo-tournament-result .mo-close');
 
-    // Check My Bookings (#view-my-history)
-    await page.click('#nav-my-history');
+    // Check My Bookings (#view-my-history) — support both desktop and mobile nav
+    const isMobile = await page.locator('#bottom-nav').isVisible();
+    await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
     await expect(page.locator('#view-my-history')).toHaveClass(/active/);
     await expect(page.locator('#view-my-history button:has-text("Ergebnis")')).toBeVisible();
 
-    // Check Tournaments Archive (#nav-tournaments -> #view-tournaments)
-    await page.click('#nav-tournaments');
+    // Check Tournaments Archive (#view-tournaments)
+    await page.click(isMobile ? '#bnav-tournaments' : '#nav-tournaments');
     await expect(page.locator('#view-tournaments')).toHaveClass(/active/);
     await expect(page.locator('#tournaments-content .tr-archive-card')).toHaveCount(1);
 
@@ -343,6 +355,63 @@ test.describe('Americano Tournament Mode', () => {
     await expect(page.locator('#mo-tournament-result')).not.toHaveClass(/open/);
     const afterList = await (await request.get('/api.php/tournaments')).json();
     expect(afterList).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('4. Mobile one-screen layout & score picker grid (390×664)', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 664 });
+    const { admin, adminToken } = await createPlayersAndSession(request, 8);
+    await loginInBrowser(page, adminToken, admin.id);
+
+    await page.click('#view-sessions .sc.next-up button:has-text("Turnier starten")');
+    await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+    await page.click('#tr-start-confirm-btn');
+
+    const modal = page.locator('#mo-tournament');
+    await expect(modal).toHaveClass(/tr-play-mode/);
+    await expect(modal.locator('.tr-court-card')).toHaveCount(2);
+
+    // Zero horizontal overflow & both courts + footer fit inside 664px without scrolling
+    const metrics = await page.evaluate(() => {
+      const body = document.getElementById('mo-tournament-body');
+      const foot = document.getElementById('mo-tournament-foot');
+      const cards = [...document.querySelectorAll('#mo-tournament .tr-court-card')];
+      const footRect = foot.getBoundingClientRect();
+      return {
+        bodyHorizOverflow: body.scrollWidth > body.clientWidth + 1,
+        bodyVertOverflow: body.scrollHeight > body.clientHeight + 2,
+        cardOverflows: cards.map(c => c.scrollWidth > c.clientWidth + 1),
+        footBottom: footRect.bottom,
+        vpHeight: window.innerHeight,
+      };
+    });
+    expect(metrics.bodyHorizOverflow).toBe(false);
+    expect(metrics.cardOverflows).toEqual([false, false]);
+    expect(metrics.bodyVertOverflow).toBe(false);
+    expect(metrics.footBottom).toBeLessThanOrEqual(metrics.vpHeight);
+
+    // Tap Team A score -> 25 options (0..24) -> pick 17 -> auto-complement sets Team B to 7
+    await page.click('#tr-score-0-0-a');
+    const scorePicker = page.locator('#mo-tr-score-picker');
+    await expect(scorePicker).toHaveClass(/open/);
+    await expect(scorePicker.locator('.tr-score-opt')).toHaveCount(25);
+    await scorePicker.locator('.tr-score-opt[data-points="17"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-score-0-0-a')).toHaveText('17');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveText('7');
+
+    // Reopen via Team B -> tap Reset -> both return to '–'
+    await page.click('#tr-score-0-0-b');
+    await expect(scorePicker).toHaveClass(/open/);
+    await expect(page.locator('#tr-sp-reset-btn')).toBeVisible();
+    await page.click('#tr-sp-reset-btn');
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-score-0-0-a')).toHaveText('–');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveText('–');
+
     expect(pageErrors).toEqual([]);
   });
 });

@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:525
-const CLIENT_BUILD = 525;
+// built:526
+const CLIENT_BUILD = 526;
 let S = {
   players: [],
   transactions: [],
@@ -7019,6 +7019,16 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    const confirmMo = document.getElementById('mo-confirm');
+    const scorePickerMo = document.getElementById('mo-tr-score-picker');
+    if (confirmMo && confirmMo.classList.contains('open')) {
+      closeMo('mo-confirm');
+      return;
+    }
+    if (scorePickerMo && scorePickerMo.classList.contains('open')) {
+      closeMo('mo-tr-score-picker');
+      return;
+    }
     document.querySelectorAll('.mo.open').forEach(m => closeMo(m.id));
     closePinModal();
     closeUserPinModal();
@@ -8375,6 +8385,45 @@ function trResetMatchScore(roundIdx, matchIdx) {
   trApplyMatchScore(roundIdx, matchIdx, 'A', null);
 }
 
+function trOpenScorePicker(roundIdx, matchIdx, side) {
+  if (!_trState || !_trState.rounds[roundIdx]) return;
+  const m = _trState.rounds[roundIdx].matches[matchIdx];
+  if (!m) return;
+  const maxPts = _trState.pointsPerRound;
+  const nameMap = new Map((_trState.players || []).map(p => [p.id, p.name]));
+  const teamIds = side === 'A' ? (m.teamA || []) : (m.teamB || []);
+  const teamNames = teamIds.map(id => nameMap.get(id) || '?').join(' & ');
+  const curVal = side === 'A' ? m.scoreA : m.scoreB;
+  const scored = m.scoreA !== null && m.scoreA !== undefined && m.scoreB !== null && m.scoreB !== undefined;
+
+  const titleEl = document.getElementById('mo-tr-sp-title');
+  const subEl = document.getElementById('mo-tr-sp-sub');
+  const gridEl = document.getElementById('mo-tr-sp-grid');
+  const footEl = document.getElementById('mo-tr-sp-foot');
+  if (!gridEl || !footEl) return;
+
+  if (titleEl) titleEl.textContent = `${m.courtName || `Court ${(m.courtIndex || 0) + 1}`} · ${teamNames}`;
+  if (subEl) subEl.textContent = t('tournament.pick_score_hint').replace('{points}', maxPts);
+
+  const buttons = [];
+  for (let v = 0; v <= maxPts; v++) {
+    const isSel = scored && Number(curVal) === v;
+    buttons.push(`<button type="button" class="tr-score-opt${isSel ? ' selected' : ''}" data-points="${v}" aria-pressed="${isSel ? 'true' : 'false'}" onclick="trPickScore(${roundIdx},${matchIdx},'${side}',${v})">${v}</button>`);
+  }
+  gridEl.innerHTML = buttons.join('');
+
+  footEl.innerHTML = scored
+    ? `<button type="button" class="btn btn-dan btn-sm" id="tr-sp-reset-btn" onclick="trResetMatchScore(${roundIdx},${matchIdx});closeMo('mo-tr-score-picker')"><i data-lucide="rotate-ccw"></i> ${esc(t('tournament.reset_score'))}</button>`
+    : '';
+
+  openMo('mo-tr-score-picker');
+}
+
+function trPickScore(roundIdx, matchIdx, side, val) {
+  trApplyMatchScore(roundIdx, matchIdx, side, val);
+  closeMo('mo-tr-score-picker');
+}
+
 function trRequestFinish() {
   if (!_trState) return;
   const prog = getTournamentDraftProgress(_trState);
@@ -8566,9 +8615,12 @@ function renderTournamentModal() {
   const footEl = document.getElementById('mo-tournament-foot');
   if (!_trState || !bodyEl || !footEl) return;
 
+  const moEl = document.getElementById('mo-tournament');
+  if (moEl) moEl.classList.toggle('tr-play-mode', _trState.step === 'play');
+
   if (_trState.step === 'setup') {
     if (titleEl) titleEl.textContent = t('tournament.modal_title');
-    if (subEl) subEl.textContent = t('tournament.setup_subtitle');
+    if (subEl) { subEl.style.display = ''; subEl.textContent = t('tournament.setup_subtitle'); }
     const selCount = _trState.selectedPlayerIds.length;
     const cycleLen = getExactWhistCycleLen(selCount, _trState.courtsCount);
     let hintText = t('tournament.balanced_hint');
@@ -8650,8 +8702,14 @@ function renderTournamentModal() {
 
   if (_trState.step === 'play') {
     const prog = getTournamentDraftProgress(_trState);
-    if (titleEl) titleEl.textContent = `${t('tournament.modal_title')} · ${_trState.pointsPerRound} ${t('tournament.col_points')}`;
-    if (subEl) subEl.textContent = `${_trState.sessionName || fmtD(_trState.sessionDate)} · ${t('tournament.scored_progress').replace('{done}', prog.done).replace('{total}', prog.total)}`;
+    if (subEl) subEl.style.display = 'none';
+    const metaPill = `<span class="badge bg-neu tr-play-meta-pill">${_trState.pointsPerRound} ${esc(t('tournament.col_points'))} · ${prog.done}/${prog.total}</span>`;
+    if (titleEl) {
+      const headingText = _trState.playTab === 'standings'
+        ? t('tournament.tab_standings')
+        : t('tournament.round_of').replace('{current}', _trState.currentRound + 1).replace('{total}', _trState.rounds.length);
+      titleEl.innerHTML = `<span class="tr-play-head-wrap"><span>${esc(headingText)}</span>${metaPill}</span>`;
+    }
 
     const tabsHtml = `
       <div class="seg-tabs seg-tabs-full" role="tablist">
@@ -8670,15 +8728,55 @@ function renderTournamentModal() {
     } else {
       const rd = _trState.rounds[_trState.currentRound];
       const nameMap = new Map(_trState.players.map(p => [p.id, p.name]));
-      const pillsHtml = `<div class="tr-round-strip" role="tablist">
-        ${_trState.rounds.map((r, i) => {
-          const allDone = (r.matches || []).length > 0 && r.matches.every(m => m.scoreA !== null && m.scoreB !== null);
-          return `<button type="button" class="tr-round-pill${i === _trState.currentRound ? ' active' : ''}${allDone ? ' done' : ''}" onclick="trGoRound(${i})">
-            ${esc(t('tournament.round_short').replace('{n}', r.round))}
-            ${allDone ? '<i data-lucide="check" style="width:12px;height:12px"></i>' : ''}
-          </button>`;
-        }).join('')}
+
+      const roundBarHtml = `<div class="tr-round-bar">
+        <button type="button" id="tr-prev-round-btn" class="tr-nav-arrow" onclick="trGoRound(${_trState.currentRound - 1})" ${_trState.currentRound <= 0 ? 'disabled' : ''} aria-label="${esc(t('tournament.prev_round'))}">
+          <i data-lucide="chevron-left" style="width:16px;height:16px"></i>
+        </button>
+        <div class="tr-round-strip compact" role="tablist">
+          ${_trState.rounds.map((r, i) => {
+            const allDone = (r.matches || []).length > 0 && r.matches.every(m => m.scoreA !== null && m.scoreB !== null);
+            return `<button type="button" class="tr-round-pill compact${i === _trState.currentRound ? ' active' : ''}${allDone ? ' done' : ''}" onclick="trGoRound(${i})" aria-label="${esc(t('tournament.round_label').replace('{n}', r.round))}">
+              <span>${r.round}</span>${allDone ? '<i data-lucide="check" style="width:10px;height:10px"></i>' : ''}
+            </button>`;
+          }).join('')}
+        </div>
+        <button type="button" id="tr-next-round-btn" class="tr-nav-arrow" onclick="trGoRound(${_trState.currentRound + 1})" ${_trState.currentRound >= _trState.rounds.length - 1 ? 'disabled' : ''} aria-label="${esc(t('tournament.next_round'))}">
+          <i data-lucide="chevron-right" style="width:16px;height:16px"></i>
+        </button>
       </div>`;
+
+      const courtPlayer = (pid) => {
+        if (!pid) return '';
+        const isMe = guestId && baseId(pid) === guestId && !pid.includes('|');
+        const p = S.players.find(x => x.id === baseId(pid));
+        const iconName = p ? playerIcon(p, pid.includes('|')) : 'user';
+        return `<div class="tr-court-player${isMe ? ' me' : ''}" title="${esc(nameMap.get(pid) || '?')}">
+          <i data-lucide="${iconName}" style="width:12px;height:12px;flex-shrink:0"></i>
+          <span class="tr-court-player-name">${esc(nameMap.get(pid) || '?')}</span>
+        </div>`;
+      };
+
+      const matchesHtml = `<div class="tr-courts-stack">${(rd?.matches || []).map((m, mi) => {
+        const scored = m.scoreA !== null && m.scoreB !== null;
+        const winA = scored && m.scoreA > m.scoreB;
+        const winB = scored && m.scoreB > m.scoreA;
+        return `<div class="tr-court-card${scored ? ' scored' : ''}">
+          <div class="tr-court-pill">${esc(m.courtName)}</div>
+          <div class="tr-court-grid">
+            <div class="tr-court-side left">
+              ${courtPlayer(m.teamA?.[0])}
+              <button type="button" class="tr-court-score-btn${scored ? (winA ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-a" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'A')" aria-label="Team A">${scored ? m.scoreA : '–'}</button>
+              ${courtPlayer(m.teamA?.[1])}
+            </div>
+            <div class="tr-court-side right">
+              ${courtPlayer(m.teamB?.[0])}
+              <button type="button" class="tr-court-score-btn${scored ? (winB ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-b" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'B')" aria-label="Team B">${scored ? m.scoreB : '–'}</button>
+              ${courtPlayer(m.teamB?.[1])}
+            </div>
+          </div>
+        </div>`;
+      }).join('')}</div>`;
 
       const playerChip = (pid) => {
         const isMe = guestId && baseId(pid) === guestId && !pid.includes('|');
@@ -8690,51 +8788,12 @@ function renderTournamentModal() {
         </div>`;
       };
 
-      const matchesHtml = (rd?.matches || []).map((m, mi) => {
-        const scored = m.scoreA !== null && m.scoreB !== null;
-        return `<div class="tr-match-card${scored ? ' scored' : ''}">
-          <div class="tr-match-head">
-            <span class="court-mixer-title"><i data-lucide="map-pin" style="width:12px;height:12px"></i> ${esc(m.courtName)}</span>
-            <div class="flex items-c g2">
-              <span class="txxs txm">${esc(t('tournament.sum_hint').replace('{points}', _trState.pointsPerRound))}</span>
-              ${scored ? `<button type="button" class="btn-icon-sm btn-sec" onclick="trResetMatchScore(${_trState.currentRound},${mi})" title="${esc(t('tournament.reset_score'))}" aria-label="${esc(t('tournament.reset_score'))}"><i data-lucide="rotate-ccw" style="width:14px;height:14px"></i></button>` : ''}
-            </div>
-          </div>
-          <div class="court-mixer-pair">${(m.teamA || []).map(playerChip).join('')}</div>
-          <div class="court-mixer-divider"><span class="court-mixer-vs-pill">${esc(t('teams.vs'))}</span></div>
-          <div class="court-mixer-pair">${(m.teamB || []).map(playerChip).join('')}</div>
-          <div class="tr-score-row">
-            <div class="tr-score-ctrl">
-              <button type="button" class="tr-score-step" onclick="trStepScore(${_trState.currentRound},${mi},'A',-1)" aria-label="Team A -1">−</button>
-              <input type="text" inputmode="numeric" pattern="[0-9]*" class="tr-score-input" id="tr-score-${_trState.currentRound}-${mi}-a" value="${scored ? m.scoreA : ''}" placeholder="–" onchange="trApplyMatchScore(${_trState.currentRound},${mi},'A',this.value)" aria-label="Team A">
-              <button type="button" class="tr-score-step" onclick="trStepScore(${_trState.currentRound},${mi},'A',1)" aria-label="Team A +1">+</button>
-            </div>
-            <div class="tr-score-sum">:</div>
-            <div class="tr-score-ctrl">
-              <button type="button" class="tr-score-step" onclick="trStepScore(${_trState.currentRound},${mi},'B',-1)" aria-label="Team B -1">−</button>
-              <input type="text" inputmode="numeric" pattern="[0-9]*" class="tr-score-input" id="tr-score-${_trState.currentRound}-${mi}-b" value="${scored ? m.scoreB : ''}" placeholder="–" onchange="trApplyMatchScore(${_trState.currentRound},${mi},'B',this.value)" aria-label="Team B">
-              <button type="button" class="tr-score-step" onclick="trStepScore(${_trState.currentRound},${mi},'B',1)" aria-label="Team B +1">+</button>
-            </div>
-          </div>
-        </div>`;
-      }).join('');
-
       const benchHtml = (rd?.bench || []).length > 0 ? `<div class="court-mixer-bench">
         <div class="court-mixer-bench-title"><i data-lucide="clock" style="width:12px;height:12px"></i> ${esc(t('teams.bench'))} (${rd.bench.length})</div>
         <div class="court-mixer-bench-list">${rd.bench.map(playerChip).join('')}</div>
       </div>` : '';
 
-      const navHtml = `<div class="tr-round-nav">
-        <button type="button" class="btn btn-sec btn-sm" onclick="trGoRound(${_trState.currentRound - 1})" ${_trState.currentRound <= 0 ? 'disabled' : ''}>
-          <i data-lucide="chevron-left"></i> ${esc(t('tournament.prev_round'))}
-        </button>
-        <span class="txsm" style="font-weight:700">${esc(t('tournament.round_label').replace('{n}', rd?.round || 1))}</span>
-        <button type="button" class="btn btn-sec btn-sm" onclick="trGoRound(${_trState.currentRound + 1})" ${_trState.currentRound >= _trState.rounds.length - 1 ? 'disabled' : ''}>
-          ${esc(t('tournament.next_round'))} <i data-lucide="chevron-right"></i>
-        </button>
-      </div>`;
-
-      bodyEl.innerHTML = tabsHtml + pillsHtml + navHtml + matchesHtml + benchHtml;
+      bodyEl.innerHTML = tabsHtml + roundBarHtml + matchesHtml + benchHtml;
     }
 
     footEl.innerHTML = `<div class="tr-mo-foot-split">
@@ -8749,7 +8808,7 @@ function renderTournamentModal() {
 
   // Summary step
   if (titleEl) titleEl.textContent = t('tournament.summary_title');
-  if (subEl) subEl.textContent = `${_trState.sessionName || fmtD(_trState.sessionDate)} · ${t('tournament.meta_summary').replace('{points}', _trState.pointsPerRound).replace('{rounds}', _trState.rounds.length).replace('{players}', _trState.players.length)}`;
+  if (subEl) { subEl.style.display = ''; subEl.textContent = `${_trState.sessionName || fmtD(_trState.sessionDate)} · ${t('tournament.meta_summary').replace('{points}', _trState.pointsPerRound).replace('{rounds}', _trState.rounds.length).replace('{players}', _trState.players.length)}`; }
   const standings = computeAmericanoStandings(_trState.players, _trState.rounds);
   const prog = getTournamentDraftProgress(_trState);
 
