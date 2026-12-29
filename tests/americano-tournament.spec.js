@@ -173,6 +173,16 @@ test.describe('Americano Tournament Mode', () => {
     await expect(page.locator('#tr-score-0-0-a')).toHaveText('15');
     await expect(page.locator('#tr-score-0-0-b')).toHaveText('9');
 
+    // On Round 1 (not last, not all scored), footer shows Next Round CTA instead of Finish
+    await expect(page.locator('#tr-footer-next-btn')).toBeVisible();
+    await expect(page.locator('#tr-finish-btn')).toHaveCount(0);
+    await page.click('#tr-footer-next-btn');
+    await expect(page.locator('#mo-tournament-title')).toContainText('Runde 2 / 7');
+
+    // Switch to Standings tab -> Finish button appears for early finish
+    await page.click('#mo-tournament button[role="tab"]:has-text("Tabelle")');
+    await expect(page.locator('#tr-finish-btn')).toBeVisible();
+
     // Finish early -> confirm open matches -> close without saving -> confirm
     await page.click('#tr-finish-btn');
     await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
@@ -227,11 +237,14 @@ test.describe('Americano Tournament Mode', () => {
       await expect(page.locator(`#tr-score-${r}-0-a`)).toHaveText(String(scoresA[r]));
       await expect(page.locator(`#tr-score-${r}-0-b`)).toHaveText(String(16 - scoresA[r]));
       if (r < 2) {
-        await page.click('#tr-next-round-btn');
+        await expect(page.locator('#tr-footer-next-btn')).toBeVisible();
+        await expect(page.locator('#tr-finish-btn')).toHaveCount(0);
+        await page.click('#tr-footer-next-btn');
       }
     }
 
-    // Finish tournament (no confirm modal since all 3 matches are scored)
+    // Finish tournament on final round (no confirm modal since all 3 matches are scored)
+    await expect(page.locator('#tr-finish-btn')).toBeVisible();
     await page.click('#tr-finish-btn');
     await expect(page.locator('#tr-save-result-btn')).toBeVisible();
 

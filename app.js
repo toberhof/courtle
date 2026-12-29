@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:526
-const CLIENT_BUILD = 526;
+// built:527
+const CLIENT_BUILD = 527;
 let S = {
   players: [],
   transactions: [],
@@ -8796,10 +8796,17 @@ function renderTournamentModal() {
       bodyEl.innerHTML = tabsHtml + roundBarHtml + matchesHtml + benchHtml;
     }
 
+    const isLastRound = _trState.currentRound >= (_trState.rounds.length - 1);
+    const allMatchesScored = prog.total > 0 && prog.done === prog.total;
+    const showFinishCta = _trState.playTab === 'standings' || isLastRound || allMatchesScored;
+    const rightCtaHtml = showFinishCta
+      ? `<button type="button" class="btn btn-pri btn-sm" id="tr-finish-btn" onclick="trRequestFinish()"><i data-lucide="flag"></i> ${esc(t('tournament.finish_btn'))}</button>`
+      : `<button type="button" class="btn btn-pri btn-sm" id="tr-footer-next-btn" onclick="trGoRound(${_trState.currentRound + 1})">${esc(t('tournament.next_round'))} <i data-lucide="arrow-right"></i></button>`;
+
     footEl.innerHTML = `<div class="tr-mo-foot-split">
       <button type="button" class="btn btn-dan btn-sm" onclick="trRequestDiscard()"><i data-lucide="trash-2"></i> ${esc(t('tournament.discard_btn'))}</button>
       <div class="tr-mo-foot-right">
-        <button type="button" class="btn btn-pri btn-sm" id="tr-finish-btn" onclick="trRequestFinish()"><i data-lucide="flag"></i> ${esc(t('tournament.finish_btn'))}</button>
+        ${rightCtaHtml}
       </div>
     </div>`;
     lucide.createIcons();
