@@ -86,6 +86,9 @@ if ('serviceWorker' in navigator) {
     <button class="nav-btn" id="nav-my-transactions" onclick="showView('my-transactions')" style="display:none">
       <i data-lucide="receipt"></i><span data-i18n="nav.transactions">Transaktionen</span>
     </button>
+    <button class="nav-btn" id="nav-tournaments" onclick="showView('tournaments')" style="display:none">
+      <i data-lucide="trophy"></i><span data-i18n="nav.tournaments">Turniere</span>
+    </button>
     <div class="nav-dropdown" id="admin-nav-dd" style="display:none">
       <button class="nav-dropdown-trigger" id="nav-dd-trigger" onclick="toggleNavDD()">
         <i data-lucide="layout-grid" style="width:16px;height:16px"></i>
@@ -228,6 +231,20 @@ if ('serviceWorker' in navigator) {
 
   <!-- EXPENSES (admin - merged into view-history) -->
   <section class="view" id="view-expenses" style="display:none"></section>
+
+  <!-- TOURNAMENTS (logged in guest) -->
+  <section class="view" id="view-tournaments">
+    <div class="mb4">
+      <h1 class="page-title" style="margin-bottom:var(--sp1)" data-i18n="tournament.archive_title">Turniere</h1>
+      <p class="txsm txm" data-i18n="tournament.archive_subtitle">Gespeicherte Americano-Turniere und Gesamtrangliste.</p>
+    </div>
+    <div id="tournaments-draft-banner" class="mb4"></div>
+    <div class="seg-tabs seg-tabs-full mb4" id="tournaments-tabs" role="tablist">
+      <button class="seg-tab active" id="tournaments-tab-results" role="tab" aria-selected="true" onclick="setTournamentsTab('results')"><i data-lucide="trophy"></i> <span data-i18n="tournament.archive_tab_results">Ergebnisse</span></button>
+      <button class="seg-tab" id="tournaments-tab-overall" role="tab" aria-selected="false" onclick="setTournamentsTab('overall')"><i data-lucide="bar-chart-3"></i> <span data-i18n="tournament.archive_tab_overall">Gesamtrangliste</span></button>
+    </div>
+    <div id="tournaments-content"></div>
+  </section>
 
   <!-- BILLING (admin) -->
   <section class="view" id="view-billing">
@@ -846,6 +863,9 @@ if ('serviceWorker' in navigator) {
   <button class="bnav-btn hidden" id="bnav-my-transactions" onclick="showView('my-transactions')">
     <i data-lucide="receipt"></i><span data-i18n="nav.transactions">Transaktionen</span>
   </button>
+  <button class="bnav-btn hidden" id="bnav-tournaments" onclick="showView('tournaments')">
+    <i data-lucide="trophy"></i><span data-i18n="nav.tournaments">Turniere</span>
+  </button>
   <button class="bnav-btn hidden" id="bnav-admin-dd" onclick="toggleMobileAdminMenu()">
     <i data-lucide="layout-grid"></i><span data-i18n="nav.admin">Admin</span>
   </button>
@@ -1391,6 +1411,31 @@ if ('serviceWorker' in navigator) {
     <div class="court-mixer-foot">
       <button class="btn btn-sec" id="btn-shuffle-teams" onclick="shuffleTeams()"><i data-lucide="shuffle"></i> <span data-i18n="teams.shuffle">Mix!</span></button>
     </div>
+  </div>
+</div>
+
+<!-- ── Americano Tournament Modal (Setup / Live / Summary) ── -->
+<div class="mo" id="mo-tournament" role="dialog" aria-modal="true" aria-labelledby="mo-tournament-title">
+  <div class="mo-box" style="max-width:580px;width:96%">
+    <div class="mo-head">
+      <h2 class="mo-title" id="mo-tournament-title" data-i18n="tournament.modal_title">Americano-Turnier</h2>
+      <button class="mo-close btn-icon" type="button" onclick="closeMo('mo-tournament')" aria-label="Close"><i data-lucide="x"></i></button>
+    </div>
+    <p class="txsm txm mb2" id="mo-tournament-subtitle" style="font-size:var(--text-xs)"></p>
+    <div id="mo-tournament-body" class="tr-modal-body mb2"></div>
+    <div id="mo-tournament-foot" class="mo-foot"></div>
+  </div>
+</div>
+
+<!-- ── Tournament Result Viewer Modal (Read-Only) ── -->
+<div class="mo" id="mo-tournament-result" role="dialog" aria-modal="true" aria-labelledby="mo-tr-res-title">
+  <div class="mo-box" style="max-width:580px;width:96%">
+    <div class="mo-head">
+      <h2 class="mo-title" id="mo-tr-res-title" data-i18n="tournament.result_title">Turnier-Ergebnis</h2>
+      <button class="mo-close btn-icon" type="button" onclick="closeMo('mo-tournament-result')" aria-label="Close"><i data-lucide="x"></i></button>
+    </div>
+    <div id="mo-tr-res-body" class="tr-modal-body mb2"></div>
+    <div id="mo-tr-res-foot" class="mo-foot"></div>
   </div>
 </div>
 

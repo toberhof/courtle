@@ -148,6 +148,10 @@ function db(): PDO {
     if ($ver < 10) {
         migrate_v10_session_series_id($pdo);
     }
+    $ver = (int)$pdo->query("SELECT value FROM config WHERE key='schema_version'")->fetchColumn();
+    if ($ver < 11) {
+        migrate_v11_tournaments($pdo);
+    }
     return $pdo;
 }
 
@@ -165,6 +169,7 @@ function handle_system_init(): void {
     migrate_v8_session_courts_count($db);
     migrate_v9_session_no_billing($db);
     migrate_v10_session_series_id($db);
+    migrate_v11_tournaments($db);
     json_out(['ok' => true, 'message' => 'Datenbank-Struktur erfolgreich geprüft und aktualisiert.']);
 }
 
@@ -333,6 +338,24 @@ function init_db(PDO $db): void {
     // Index for faster expired session cleanup
     $db->exec("CREATE INDEX IF NOT EXISTS idx_login_sessions_exp ON login_sessions(exp)");
 
+    $db->exec("CREATE TABLE IF NOT EXISTS tournaments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT DEFAULT NULL,
+        session_date TEXT NOT NULL,
+        session_name TEXT DEFAULT NULL,
+        mode TEXT NOT NULL DEFAULT 'americano',
+        points_per_round INTEGER NOT NULL DEFAULT 24,
+        rounds_count INTEGER NOT NULL DEFAULT 7,
+        courts_count INTEGER NOT NULL DEFAULT 2,
+        players_json TEXT NOT NULL DEFAULT '[]',
+        rounds_json TEXT NOT NULL DEFAULT '[]',
+        standings_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL
+    )");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_tournaments_session ON tournaments(session_id)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_tournaments_date ON tournaments(session_date)");
+
     // 2. MIGRATIONEN (Fehlende Spalten bei älteren Datenbanken nachrüsten)
     $migrations = [
         "ALTER TABLE sessions ADD COLUMN note TEXT NOT NULL DEFAULT ''",
@@ -480,6 +503,27 @@ function migrate_v9_session_no_billing(PDO $db): void {
 function migrate_v10_session_series_id(PDO $db): void {
     try { $db->exec("ALTER TABLE sessions ADD COLUMN series_id INTEGER DEFAULT NULL"); } catch (Throwable $e) {}
     $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '10')")->execute();
+}
+
+function migrate_v11_tournaments(PDO $db): void {
+    $db->exec("CREATE TABLE IF NOT EXISTS tournaments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT DEFAULT NULL,
+        session_date TEXT NOT NULL,
+        session_name TEXT DEFAULT NULL,
+        mode TEXT NOT NULL DEFAULT 'americano',
+        points_per_round INTEGER NOT NULL DEFAULT 24,
+        rounds_count INTEGER NOT NULL DEFAULT 7,
+        courts_count INTEGER NOT NULL DEFAULT 2,
+        players_json TEXT NOT NULL DEFAULT '[]',
+        rounds_json TEXT NOT NULL DEFAULT '[]',
+        standings_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL
+    )");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_tournaments_session ON tournaments(session_id)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_tournaments_date ON tournaments(session_date)");
+    $db->prepare("INSERT OR REPLACE INTO config (key, value) VALUES ('schema_version', '11')")->execute();
 }
 
 function migrate_v3_tx_session_link(PDO $db): void {
@@ -1779,7 +1823,7 @@ for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
     ob_start();
     try {
         if (is_readonly_token()) {
-            $roAllowed = ['players', 'transactions', 'expenses', 'sessions', 'series', 'config', 'health'];
+            $roAllowed = ['players', 'transactions', 'expenses', 'sessions', 'series', 'config', 'health', 'tournaments'];
             if ($method !== 'GET') {
                 err('Read-only token: write access forbidden.', 403);
             }
@@ -1830,6 +1874,11 @@ for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
             $resource === 'series' && $method === 'POST' && !$id => handle_series_create(),
             $resource === 'series' && $method === 'PUT'  && $id => handle_series_update($id),
             $resource === 'series' && $method === 'DELETE' && $id => handle_series_delete($id),
+
+            // ── Tournaments ──
+            $resource === 'tournaments' && $method === 'GET' && !$id    => handle_tournaments_list(),
+            $resource === 'tournaments' && $method === 'POST' && !$id   => handle_tournament_create(),
+            $resource === 'tournaments' && $method === 'DELETE' && $id  => handle_tournament_delete($id),
 
             // ── Healthcheck (public) ──
             $resource === 'health' && $method === 'GET'          => json_out(['status' => 'ok', 'app' => 'courtle', 'timestamp' => time()]),
@@ -2590,6 +2639,7 @@ function handle_session_delete(string $idOrDate): void {
     $sessId = $sess['id'];
     $db->prepare("DELETE FROM courts WHERE session_id=?")->execute([$sessId]);
     $db->prepare("DELETE FROM session_history WHERE session_id=?")->execute([$sessId]);
+    $db->prepare("UPDATE tournaments SET session_id = NULL WHERE session_id = ?")->execute([$sessId]);
     $db->prepare("DELETE FROM sessions WHERE id=?")->execute([$sessId]);
 
     json_out(['ok' => true]);
@@ -3156,6 +3206,7 @@ function handle_export(): void {
         'expenses'        => $db->query("SELECT * FROM expenses")->fetchAll(),
         'expense_sessions'=> $db->query("SELECT * FROM expense_sessions")->fetchAll(),
         'session_history' => $db->query("SELECT * FROM session_history")->fetchAll(),
+        'tournaments'     => $db->query("SELECT * FROM tournaments")->fetchAll(),
         'config'          => $db->query("SELECT key,value FROM config")->fetchAll(),
     ]);
 }
@@ -3166,7 +3217,7 @@ function handle_import(): void {
     $db = db();
 
     $db->beginTransaction();
-    $db->exec("DELETE FROM courts; DELETE FROM sessions; DELETE FROM transactions; DELETE FROM expense_sessions; DELETE FROM expenses; DELETE FROM players;");
+    $db->exec("DELETE FROM courts; DELETE FROM sessions; DELETE FROM transactions; DELETE FROM expense_sessions; DELETE FROM expenses; DELETE FROM players; DELETE FROM tournaments;");
     $db->exec("DELETE FROM config");
 
     foreach (($b['players'] ?? []) as $p) {
@@ -3256,6 +3307,24 @@ function handle_import(): void {
                 $sh['timestamp'],
                 $sh['performed_by'],
                 $sh['details']
+            ]);
+    }
+    foreach (($b['tournaments'] ?? []) as $tr) {
+        $db->prepare("INSERT OR IGNORE INTO tournaments (id,session_id,session_date,session_name,mode,points_per_round,rounds_count,courts_count,players_json,rounds_json,standings_json,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            ->execute([
+                $tr['id'] ?? uuid_v4(),
+                $tr['session_id'] ?? null,
+                $tr['session_date'] ?? date('Y-m-d'),
+                $tr['session_name'] ?? null,
+                $tr['mode'] ?? 'americano',
+                (int)($tr['points_per_round'] ?? 24),
+                (int)($tr['rounds_count'] ?? 7),
+                (int)($tr['courts_count'] ?? 1),
+                $tr['players_json'] ?? '[]',
+                $tr['rounds_json'] ?? '[]',
+                $tr['standings_json'] ?? '[]',
+                $tr['created_by'] ?? null,
+                $tr['created_at'] ?? date('c'),
             ]);
     }
     foreach (($b['config'] ?? []) as $c) {
@@ -3692,4 +3761,308 @@ function handle_session_history_get(): void {
     }
     
     json_out($stmt->fetchAll());
+}
+
+// ── Tournaments (Americano) ──
+function compute_tournament_standings(array $players, array $rounds): array {
+    $stats = [];
+    foreach ($players as $p) {
+        $pid = (string)($p['id'] ?? '');
+        if ($pid === '') continue;
+        $stats[$pid] = [
+            'playerId'      => $pid,
+            'name'          => (string)($p['name'] ?? '?'),
+            'isGuest'       => !empty($p['isGuest']),
+            'points'        => 0,
+            'pointsAgainst' => 0,
+            'diff'          => 0,
+            'played'        => 0,
+            'wins'          => 0,
+            'draws'         => 0,
+            'losses'        => 0,
+            'avg'           => 0.0,
+        ];
+    }
+
+    foreach ($rounds as $rd) {
+        $matches = $rd['matches'] ?? [];
+        if (!is_array($matches)) continue;
+        foreach ($matches as $m) {
+            if (!is_array($m)) continue;
+            $scoreA = $m['scoreA'] ?? null;
+            $scoreB = $m['scoreB'] ?? null;
+            if ($scoreA === null || $scoreB === null) continue;
+            $sA = (int)$scoreA;
+            $sB = (int)$scoreB;
+            $teamA = is_array($m['teamA'] ?? null) ? $m['teamA'] : [];
+            $teamB = is_array($m['teamB'] ?? null) ? $m['teamB'] : [];
+
+            foreach ($teamA as $pid) {
+                $k = (string)$pid;
+                if (!isset($stats[$k])) continue;
+                $stats[$k]['points'] += $sA;
+                $stats[$k]['pointsAgainst'] += $sB;
+                $stats[$k]['played'] += 1;
+                if ($sA > $sB) $stats[$k]['wins'] += 1;
+                elseif ($sA < $sB) $stats[$k]['losses'] += 1;
+                else $stats[$k]['draws'] += 1;
+            }
+            foreach ($teamB as $pid) {
+                $k = (string)$pid;
+                if (!isset($stats[$k])) continue;
+                $stats[$k]['points'] += $sB;
+                $stats[$k]['pointsAgainst'] += $sA;
+                $stats[$k]['played'] += 1;
+                if ($sB > $sA) $stats[$k]['wins'] += 1;
+                elseif ($sB < $sA) $stats[$k]['losses'] += 1;
+                else $stats[$k]['draws'] += 1;
+            }
+        }
+    }
+
+    $list = array_values($stats);
+    foreach ($list as &$row) {
+        $row['diff'] = $row['points'] - $row['pointsAgainst'];
+        $row['avg'] = $row['played'] > 0 ? round($row['points'] / $row['played'], 2) : 0.0;
+    }
+    unset($row);
+
+    usort($list, function(array $a, array $b): int {
+        if ($b['points'] !== $a['points']) return $b['points'] <=> $a['points'];
+        if ($b['diff'] !== $a['diff']) return $b['diff'] <=> $a['diff'];
+        if ($b['wins'] !== $a['wins']) return $b['wins'] <=> $a['wins'];
+        return strcasecmp($a['name'], $b['name']);
+    });
+
+    $rank = 0;
+    $prev = null;
+    foreach ($list as $idx => &$row) {
+        $sig = [$row['points'], $row['diff'], $row['wins']];
+        if ($prev !== $sig) {
+            $rank = $idx + 1;
+            $prev = $sig;
+        }
+        $row['rank'] = $rank;
+    }
+    unset($row);
+
+    return $list;
+}
+
+function format_tournament_row(array $r): array {
+    return [
+        'id'             => $r['id'],
+        'sessionId'      => $r['session_id'] ?? null,
+        'sessionDate'    => $r['session_date'],
+        'sessionName'    => $r['session_name'] ?? null,
+        'mode'           => $r['mode'] ?? 'americano',
+        'pointsPerRound' => (int)$r['points_per_round'],
+        'roundsCount'    => (int)$r['rounds_count'],
+        'courtsCount'    => (int)$r['courts_count'],
+        'players'        => json_decode($r['players_json'] ?? '[]', true) ?: [],
+        'rounds'         => json_decode($r['rounds_json'] ?? '[]', true) ?: [],
+        'standings'      => json_decode($r['standings_json'] ?? '[]', true) ?: [],
+        'createdBy'      => $r['created_by'] ?? null,
+        'createdByName'  => $r['created_by_name'] ?? null,
+        'createdAt'      => $r['created_at'],
+    ];
+}
+
+function handle_tournaments_list(): void {
+    $db = db();
+    $totalPrivacy = $db->query("SELECT value FROM config WHERE key='total_privacy_mode'")->fetchColumn() === '1';
+    $privacyMode  = $db->query("SELECT value FROM config WHERE key='privacy_mode'")->fetchColumn() === '1';
+    if (($totalPrivacy || $privacyMode) && !token_valid()) {
+        json_out([]);
+    }
+
+    $sessionId = trim((string)($_GET['session_id'] ?? ''));
+    if ($sessionId !== '') {
+        $stmt = $db->prepare("
+            SELECT t.*, p.name AS created_by_name
+            FROM tournaments t
+            LEFT JOIN players p ON t.created_by = p.id
+            WHERE t.session_id = ?
+            ORDER BY t.session_date DESC, t.created_at DESC
+        ");
+        $stmt->execute([$sessionId]);
+    } else {
+        $stmt = $db->query("
+            SELECT t.*, p.name AS created_by_name
+            FROM tournaments t
+            LEFT JOIN players p ON t.created_by = p.id
+            ORDER BY t.session_date DESC, t.created_at DESC
+        ");
+    }
+
+    $out = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $out[] = format_tournament_row($row);
+    }
+    json_out($out);
+}
+
+function handle_tournament_create(): void {
+    require_auth(false); // Alle angemeldeten Spieler & Admins dürfen speichern
+    $db = db();
+    $b = body();
+
+    $mode = (string)($b['mode'] ?? 'americano');
+    if ($mode !== 'americano') err('Unsupported tournament mode.', 400);
+
+    $pointsPerRound = filter_var($b['pointsPerRound'] ?? null, FILTER_VALIDATE_INT);
+    if ($pointsPerRound === false || $pointsPerRound < 4 || $pointsPerRound > 99) {
+        err('pointsPerRound must be an integer between 4 and 99.', 400);
+    }
+
+    $players = $b['players'] ?? null;
+    if (!is_array($players) || count($players) < 4) {
+        err('At least 4 players are required.', 400);
+    }
+    $cleanPlayers = [];
+    $seenPlayerIds = [];
+    foreach ($players as $p) {
+        if (!is_array($p)) err('Invalid player entry.', 400);
+        $pid = trim((string)($p['id'] ?? ''));
+        $pname = trim((string)($p['name'] ?? ''));
+        if ($pid === '' || $pname === '' || isset($seenPlayerIds[$pid])) {
+            err('Invalid or duplicate player entry.', 400);
+        }
+        $seenPlayerIds[$pid] = true;
+        $cleanPlayers[] = [
+            'id'      => $pid,
+            'name'    => mb_substr($pname, 0, 80),
+            'isGuest' => !empty($p['isGuest']) || str_contains($pid, '|'),
+        ];
+    }
+
+    $rounds = $b['rounds'] ?? null;
+    if (!is_array($rounds) || count($rounds) < 1) {
+        err('At least one round is required.', 400);
+    }
+
+    $cleanRounds = [];
+    $scoredMatches = 0;
+    foreach ($rounds as $rIdx => $rd) {
+        if (!is_array($rd) || !is_array($rd['matches'] ?? null)) {
+            err('Invalid round structure.', 400);
+        }
+        $cleanMatches = [];
+        foreach ($rd['matches'] as $m) {
+            if (!is_array($m)) err('Invalid match structure.', 400);
+            $teamA = $m['teamA'] ?? null;
+            $teamB = $m['teamB'] ?? null;
+            if (!is_array($teamA) || count($teamA) !== 2 || !is_array($teamB) || count($teamB) !== 2) {
+                err('Each match must have 2 players in teamA and teamB.', 400);
+            }
+            $cA = [trim((string)$teamA[0]), trim((string)$teamA[1])];
+            $cB = [trim((string)$teamB[0]), trim((string)$teamB[1])];
+            foreach (array_merge($cA, $cB) as $mpid) {
+                if (!isset($seenPlayerIds[$mpid])) err('Match references unknown player.', 400);
+            }
+
+            $rawSA = $m['scoreA'] ?? null;
+            $rawSB = $m['scoreB'] ?? null;
+            $scoreA = null;
+            $scoreB = null;
+            if ($rawSA !== null || $rawSB !== null) {
+                $vA = filter_var($rawSA, FILTER_VALIDATE_INT);
+                $vB = filter_var($rawSB, FILTER_VALIDATE_INT);
+                if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || ($vA + $vB) !== $pointsPerRound) {
+                    err('Match scores must be non-negative integers summing to pointsPerRound.', 400);
+                }
+                $scoreA = $vA;
+                $scoreB = $vB;
+                $scoredMatches++;
+            }
+
+            $cleanMatches[] = [
+                'courtIndex' => (int)($m['courtIndex'] ?? 0),
+                'courtName'  => mb_substr(trim((string)($m['courtName'] ?? '')), 0, 60) ?: ('Court ' . ((int)($m['courtIndex'] ?? 0) + 1)),
+                'teamA'      => $cA,
+                'teamB'      => $cB,
+                'scoreA'     => $scoreA,
+                'scoreB'     => $scoreB,
+            ];
+        }
+        $cleanBench = [];
+        if (is_array($rd['bench'] ?? null)) {
+            foreach ($rd['bench'] as $bp) {
+                $bpid = trim((string)$bp);
+                if ($bpid !== '' && isset($seenPlayerIds[$bpid])) $cleanBench[] = $bpid;
+            }
+        }
+        $cleanRounds[] = [
+            'round'   => (int)($rd['round'] ?? ($rIdx + 1)),
+            'matches' => $cleanMatches,
+            'bench'   => $cleanBench,
+        ];
+    }
+
+    if ($scoredMatches < 1) {
+        err('At least one completed match is required.', 400);
+    }
+
+    $sessionId = isset($b['sessionId']) && trim((string)$b['sessionId']) !== '' ? trim((string)$b['sessionId']) : null;
+    $sessionDate = trim((string)($b['sessionDate'] ?? ''));
+    $sessionName = isset($b['sessionName']) && trim((string)$b['sessionName']) !== '' ? mb_substr(trim((string)$b['sessionName']), 0, 120) : null;
+
+    if ($sessionId !== null) {
+        $sessRow = get_session_row($db, $sessionId);
+        if ($sessRow) {
+            $sessionId = $sessRow['id'];
+            $sessionDate = $sessRow['date'];
+            if ($sessionName === null && !empty($sessRow['name'])) {
+                $sessionName = (string)$sessRow['name'];
+            }
+        }
+    }
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $sessionDate)) {
+        $sessionDate = date('Y-m-d');
+    }
+
+    $roundsCount = count($cleanRounds);
+    $courtsCount = max(1, (int)($b['courtsCount'] ?? count($cleanRounds[0]['matches'] ?? [1])));
+    $standings = compute_tournament_standings($cleanPlayers, $cleanRounds);
+
+    $id = uuid_v4();
+    $createdBy = get_performer_id();
+    if ($createdBy === 'unknown') $createdBy = null;
+    $createdAt = date('c');
+
+    $db->prepare("INSERT INTO tournaments (id, session_id, session_date, session_name, mode, points_per_round, rounds_count, courts_count, players_json, rounds_json, standings_json, created_by, created_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+       ->execute([
+           $id,
+           $sessionId,
+           $sessionDate,
+           $sessionName,
+           $mode,
+           $pointsPerRound,
+           $roundsCount,
+           $courtsCount,
+           json_encode($cleanPlayers, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+           json_encode($cleanRounds, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+           json_encode($standings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+           $createdBy,
+           $createdAt,
+       ]);
+
+    $fetch = $db->prepare("
+        SELECT t.*, p.name AS created_by_name
+        FROM tournaments t
+        LEFT JOIN players p ON t.created_by = p.id
+        WHERE t.id = ?
+    ");
+    $fetch->execute([$id]);
+    json_out(format_tournament_row($fetch->fetch()), 201);
+}
+
+function handle_tournament_delete(string $id): void {
+    require_auth(true); // Nur Admins dürfen gespeicherte Turniere löschen
+    $db = db();
+    $stmt = $db->prepare("DELETE FROM tournaments WHERE id = ?");
+    $stmt->execute([$id]);
+    if ($stmt->rowCount() === 0) err('Tournament not found.', 404);
+    json_out(['ok' => true]);
 }
