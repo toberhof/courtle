@@ -1,0 +1,348 @@
+import { test, expect } from '@playwright/test';
+
+const ADMIN_PIN = '1234';
+const PLAYER_PIN = '2222';
+
+function tomorrowDateStr() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d.toISOString().split('T')[0];
+}
+
+async function createPlayersAndSession(request, count) {
+  await request.post('/api.php/test-reset');
+
+  const adminRes = await request.post('/api.php/players', {
+    data: { name: 'Admin Max', pin: ADMIN_PIN },
+  });
+  expect(adminRes.status()).toBe(201);
+  const admin = await adminRes.json();
+
+  const authRes = await request.post('/api.php/auth', {
+    data: { player_id: admin.id, pin: ADMIN_PIN },
+  });
+  expect(authRes.ok()).toBeTruthy();
+  const adminAuth = await authRes.json();
+  const H = { 'Content-Type': 'application/json', 'X-Token': adminAuth.token };
+
+  await request.put('/api.php/config', {
+    headers: H,
+    data: { cost: '12', courts: '2', team_name: 'Americano Club' },
+  });
+
+  const players = [admin];
+  for (let i = 2; i <= count; i++) {
+    const res = await request.post('/api.php/players', {
+      headers: H,
+      data: { name: `Spieler ${i}`, pin: PLAYER_PIN },
+    });
+    expect(res.status()).toBe(201);
+    players.push(await res.json());
+  }
+
+  const numCourts = Math.floor(count / 4);
+  const courts = [];
+  for (let c = 0; c < numCourts; c++) {
+    courts.push(players.slice(c * 4, c * 4 + 4).map(p => p.id));
+  }
+
+  const date = tomorrowDateStr();
+  const sessRes = await request.put(`/api.php/sessions/${date}`, {
+    headers: H,
+    data: {
+      name: 'Americano Abend',
+      courts,
+      courtNames: numCourts === 2 ? ['Center Court', 'Court Ost'] : ['Center Court'],
+    },
+  });
+  expect(sessRes.ok()).toBeTruthy();
+  const sess = await sessRes.json();
+
+  return { admin, adminToken: adminAuth.token, players, sess, date };
+}
+
+async function loginInBrowser(page, token, playerId) {
+  await page.goto('/');
+  await page.evaluate(({ tok, pid }) => {
+    localStorage.setItem('_tok', tok);
+    localStorage.setItem('_guestId', pid);
+  }, { tok: token, pid: playerId });
+  await page.reload();
+  await expect(page.locator('#view-sessions')).toBeVisible();
+  await expect(page.locator('#welcome-overlay')).not.toHaveClass(/open/);
+  await expect(page.locator('#setup-overlay')).not.toHaveClass(/open/);
+}
+
+test.describe('Americano Tournament Mode', () => {
+  test('1. 8 players / 2 courts — exact Whist schedule, auto-complement, reload auto-save & close without saving', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const { admin, adminToken, players, sess } = await createPlayersAndSession(request, 8);
+    await loginInBrowser(page, adminToken, admin.id);
+
+    // Start button appears on next session card
+    const startBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier starten")');
+    await expect(startBtn).toBeVisible();
+    await startBtn.click();
+
+    const modal = page.locator('#mo-tournament');
+    await expect(modal).toHaveClass(/open/);
+
+    // Verify default setup configuration for 8 players / 2 courts
+    await expect(page.locator('#tr-points-input')).toHaveValue('24');
+    await expect(page.locator('#tr-rounds-input')).toHaveValue('7');
+    await expect(page.locator('#tr-courts-input')).toHaveValue('2');
+    await expect(modal.locator('.tr-player-toggle.checked')).toHaveCount(8);
+
+    // Start tournament
+    await page.click('#tr-start-confirm-btn');
+    await expect(modal.locator('.tr-round-pill')).toHaveCount(7);
+
+    // Verify exact Whist schedule in localStorage draft
+    const sessId = sess.id || sess.date;
+    const draft = await page.evaluate((sid) => {
+      const raw = localStorage.getItem('courtle_americano_draft_' + sid);
+      return raw ? JSON.parse(raw) : null;
+    }, sessId);
+
+    expect(draft).not.toBeNull();
+    expect(draft.rounds).toHaveLength(7);
+    const totalMatches = draft.rounds.reduce((sum, r) => sum + r.matches.length, 0);
+    expect(totalMatches).toBe(14);
+
+    // Mathematically verify: all 28 pairs partner exactly 1x and oppose exactly 2x
+    const partnerCount = new Map();
+    const opponentCount = new Map();
+    const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+    for (const rd of draft.rounds) {
+      expect(rd.matches).toHaveLength(2);
+      const roundPlayers = new Set();
+      for (const m of rd.matches) {
+        expect(m.teamA).toHaveLength(2);
+        expect(m.teamB).toHaveLength(2);
+        for (const p of [...m.teamA, ...m.teamB]) {
+          expect(roundPlayers.has(p)).toBe(false);
+          roundPlayers.add(p);
+        }
+        const pkA = pairKey(m.teamA[0], m.teamA[1]);
+        const pkB = pairKey(m.teamB[0], m.teamB[1]);
+        partnerCount.set(pkA, (partnerCount.get(pkA) || 0) + 1);
+        partnerCount.set(pkB, (partnerCount.get(pkB) || 0) + 1);
+
+        for (const a of m.teamA) {
+          for (const b of m.teamB) {
+            const ok = pairKey(a, b);
+            opponentCount.set(ok, (opponentCount.get(ok) || 0) + 1);
+          }
+        }
+      }
+      expect(roundPlayers.size).toBe(8);
+    }
+
+    const ids = players.map(p => p.id);
+    let pairChecks = 0;
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        pairChecks++;
+        const k = pairKey(ids[i], ids[j]);
+        expect(partnerCount.get(k)).toBe(1);
+        expect(opponentCount.get(k)).toBe(2);
+      }
+    }
+    expect(pairChecks).toBe(28);
+
+    // Enter 15 for Team A in round 1 match 0 -> auto-complement sets Team B to 9
+    await page.fill('#tr-score-0-0-a', '15');
+    await page.locator('#tr-score-0-0-a').press('Tab');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveValue('9');
+
+    // Reload and verify auto-save persistence
+    await page.reload();
+    const resumeBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier fortsetzen (1/14)")');
+    await expect(resumeBtn).toBeVisible();
+    await resumeBtn.click();
+    await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+    await expect(page.locator('#tr-score-0-0-a')).toHaveValue('15');
+    await expect(page.locator('#tr-score-0-0-b')).toHaveValue('9');
+
+    // Finish early -> confirm open matches -> close without saving -> confirm
+    await page.click('#tr-finish-btn');
+    await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
+    await page.click('#mo-confirm-btn');
+
+    await expect(page.locator('#tr-close-nosave-btn')).toBeVisible();
+    await page.click('#tr-close-nosave-btn');
+    await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
+    await page.click('#mo-confirm-btn');
+
+    await expect(page.locator('#mo-tournament')).not.toHaveClass(/open/);
+    const draftAfter = await page.evaluate((sid) => localStorage.getItem('courtle_americano_draft_' + sid), sessId);
+    expect(draftAfter).toBeNull();
+
+    const apiTournaments = await (await request.get('/api.php/tournaments')).json();
+    expect(apiTournaments).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('2. 4 players / 1 court as regular player — save, server recompute & view everywhere', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const { adminToken, players } = await createPlayersAndSession(request, 4);
+    const regularPlayer = players[1];
+
+    // Login as regular non-admin player
+    const pAuth = await (await request.post('/api.php/auth', {
+      data: { player_id: regularPlayer.id, pin: PLAYER_PIN },
+    })).json();
+    await loginInBrowser(page, pAuth.token, regularPlayer.id);
+
+    // Start tournament
+    await page.click('#view-sessions .sc.next-up button:has-text("Turnier starten")');
+    await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+
+    // Select 16 points preset & verify 3 recommended rounds
+    await page.click('#mo-tournament .tr-preset-pill:has-text("16")');
+    await expect(page.locator('#tr-points-input')).toHaveValue('16');
+    await expect(page.locator('#tr-rounds-input')).toHaveValue('3');
+
+    await page.click('#tr-start-confirm-btn');
+
+    // Fill all 3 rounds (1 match each)
+    const scoresA = ['10', '12', '8'];
+    for (let r = 0; r < 3; r++) {
+      await page.fill(`#tr-score-${r}-0-a`, scoresA[r]);
+      await page.locator(`#tr-score-${r}-0-a`).press('Tab');
+      if (r < 2) {
+        await page.click('#mo-tournament button:has-text("Nächste Runde")');
+      }
+    }
+
+    // Finish tournament (no confirm modal since all 3 matches are scored)
+    await page.click('#tr-finish-btn');
+    await expect(page.locator('#tr-save-result-btn')).toBeVisible();
+
+    const [saveRes] = await Promise.all([
+      page.waitForResponse(resp => resp.url().includes('/tournaments') && resp.request().method() === 'POST'),
+      page.click('#tr-save-result-btn'),
+    ]);
+    expect(saveRes.status()).toBe(201);
+    const savedTournament = await saveRes.json();
+
+    // Verify server recomputed standings sum matches 3 * 16 * 2 = 96 total player-points
+    const totalPlayerPoints = savedTournament.standings.reduce((acc, s) => acc + s.points, 0);
+    expect(totalPlayerPoints).toBe(96);
+    expect(savedTournament.standings).toHaveLength(4);
+
+    // Result viewer modal opens automatically
+    const resModal = page.locator('#mo-tournament-result');
+    await expect(resModal).toHaveClass(/open/);
+    await expect(resModal.locator('.tr-table tbody tr')).toHaveCount(4);
+
+    // Close modal & check dashboard session card gold button
+    await page.click('#mo-tournament-result .mo-close');
+    await expect(resModal).not.toHaveClass(/open/);
+    const dashResultBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier-Ergebnis")');
+    await expect(dashResultBtn).toBeVisible();
+    await dashResultBtn.click();
+    await expect(resModal).toHaveClass(/open/);
+    await page.click('#mo-tournament-result .mo-close');
+
+    // Check My Bookings (#view-my-history)
+    await page.click('#nav-my-history');
+    await expect(page.locator('#view-my-history')).toHaveClass(/active/);
+    await expect(page.locator('#view-my-history button:has-text("Ergebnis")')).toBeVisible();
+
+    // Check Tournaments Archive (#nav-tournaments -> #view-tournaments)
+    await page.click('#nav-tournaments');
+    await expect(page.locator('#view-tournaments')).toHaveClass(/active/);
+    await expect(page.locator('#tournaments-content .tr-archive-card')).toHaveCount(1);
+
+    await page.click('#tournaments-tab-overall');
+    await expect(page.locator('#tournaments-content .tr-table tbody tr')).toHaveCount(4);
+
+    // Login as Admin and check Admin Session Planner (#view-admin-plan)
+    await loginInBrowser(page, adminToken, players[0].id);
+    await page.evaluate(() => { showView('admin-plan'); });
+    await expect(page.locator('#view-admin-plan')).toHaveClass(/active/);
+    const planResultBtn = page.locator('#view-admin-plan .plan-actions-left button:has-text("Ergebnis")');
+    await expect(planResultBtn).toBeVisible();
+    await planResultBtn.click();
+    await expect(resModal).toHaveClass(/open/);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('3. Permissions: only admins may delete saved tournaments', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const { admin, adminToken, players, sess, date } = await createPlayersAndSession(request, 4);
+    const regularPlayer = players[1];
+    const pAuth = await (await request.post('/api.php/auth', {
+      data: { player_id: regularPlayer.id, pin: PLAYER_PIN },
+    })).json();
+
+    // Create tournament via API as regular player
+    const createRes = await request.post('/api.php/tournaments', {
+      headers: { 'Content-Type': 'application/json', 'X-Token': pAuth.token },
+      data: {
+        sessionId: sess.id,
+        sessionDate: date,
+        sessionName: 'Americano Abend',
+        mode: 'americano',
+        pointsPerRound: 24,
+        courtsCount: 1,
+        players: players.map(p => ({ id: p.id, name: p.name, isGuest: false })),
+        rounds: [
+          {
+            round: 1,
+            matches: [{
+              courtIndex: 0,
+              courtName: 'Center Court',
+              teamA: [players[0].id, players[1].id],
+              teamB: [players[2].id, players[3].id],
+              scoreA: 14,
+              scoreB: 10,
+            }],
+            bench: [],
+          },
+        ],
+      },
+    });
+    expect(createRes.status()).toBe(201);
+    const created = await createRes.json();
+
+    // Regular player cannot delete via API (401)
+    const delPlayerRes = await request.delete(`/api.php/tournaments/${created.id}`, {
+      headers: { 'X-Token': pAuth.token },
+    });
+    expect(delPlayerRes.status()).toBe(401);
+
+    // Regular player does not see delete button in modal
+    await loginInBrowser(page, pAuth.token, regularPlayer.id);
+    await page.click('#view-sessions .sc.next-up button:has-text("Turnier-Ergebnis")');
+    await expect(page.locator('#mo-tournament-result')).toHaveClass(/open/);
+    await expect(page.locator('#tr-res-delete-btn')).toHaveCount(0);
+
+    // Admin sees delete button and can delete tournament
+    await loginInBrowser(page, adminToken, admin.id);
+    await page.click('#view-sessions .sc.next-up button:has-text("Turnier-Ergebnis")');
+    await expect(page.locator('#mo-tournament-result')).toHaveClass(/open/);
+    await expect(page.locator('#tr-res-delete-btn')).toBeVisible();
+    await page.click('#tr-res-delete-btn');
+    await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
+
+    await Promise.all([
+      page.waitForResponse(resp => resp.url().includes(`/tournaments/${created.id}`) && resp.request().method() === 'DELETE'),
+      page.click('#mo-confirm-btn'),
+    ]);
+
+    await expect(page.locator('#mo-tournament-result')).not.toHaveClass(/open/);
+    const afterList = await (await request.get('/api.php/tournaments')).json();
+    expect(afterList).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
