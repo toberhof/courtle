@@ -343,7 +343,7 @@ test.describe('Americano Tournament Mode', () => {
     expect(roOverflows).toBe(false);
     await page.click('#mo-tournament-result .mo-close');
 
-    // Non-participating player (Spieler 5) must NOT see the result button
+    // Non-participating player (Spieler 5) must NOT see result, tournament start, or Court Mixer buttons
     const p5Res = await request.post('/api.php/players', {
       headers: { 'Content-Type': 'application/json', 'X-Token': adminToken },
       data: { name: 'Spieler 5', pin: PLAYER_PIN },
@@ -355,9 +355,25 @@ test.describe('Americano Tournament Mode', () => {
     })).json();
     await loginInBrowser(page, p5Auth.token, p5.id);
     await expect(page.locator('#view-sessions button:has-text("Turnier-Ergebnis")')).toHaveCount(0);
+    await expect(page.locator('#view-sessions button:has-text("Turnier starten")')).toHaveCount(0);
+    await expect(page.locator('#view-sessions button:has-text("Court Mixer")')).toHaveCount(0);
     await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
     await expect(page.locator('#view-my-history')).toHaveClass(/active/);
     await expect(page.locator('#view-my-history button:has-text("Turnier-Ergebnis")')).toHaveCount(0);
+
+    // Non-participating Admin MUST still see Court Mixer and Turnier starten on session card
+    const admin2Res = await request.post('/api.php/players', {
+      headers: { 'Content-Type': 'application/json', 'X-Token': adminToken },
+      data: { name: 'Admin Observer', pin: PLAYER_PIN, admin: true },
+    });
+    expect(admin2Res.status()).toBe(201);
+    const admin2 = await admin2Res.json();
+    const admin2Auth = await (await request.post('/api.php/auth', {
+      data: { player_id: admin2.id, pin: PLAYER_PIN },
+    })).json();
+    await loginInBrowser(page, admin2Auth.token, admin2.id);
+    await expect(page.locator('#view-sessions .sc.next-up button:has-text("Court Mixer")')).toBeVisible();
+    await expect(page.locator('#view-sessions .sc.next-up button:has-text("Turnier starten")')).toBeVisible();
 
     // Login as Admin and check Admin Session Planner (#view-admin-plan)
     await loginInBrowser(page, adminToken, players[0].id);

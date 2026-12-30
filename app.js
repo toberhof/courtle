@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:541
-const CLIENT_BUILD = 541;
+// built:542
+const CLIENT_BUILD = 542;
 let S = {
   players: [],
   transactions: [],
@@ -27,6 +27,16 @@ let S = {
 
 function isTournamentsEnabled() {
   return S.cfg?.tournaments_enabled === '1';
+}
+
+function canUseSessionToolsFor(sess) {
+  if (isAdmin) return true;
+  if (!guestId || !sess) return false;
+  const disabled = sess.disabledCourts || [];
+  return (sess.courts || [])
+    .filter((_, i) => !disabled.includes(i))
+    .flat()
+    .some(v => v && (v === guestId || v.startsWith(guestId + '|')));
 }
 window.S = S;
 let isAdmin = localStorage.getItem('isAdmin') === '1';
@@ -1286,7 +1296,7 @@ function renderSessions() {
     const d = getLocalTournamentDraft(s.id || s.date);
     return d ? [d.sessionId, d.updatedAt, d.rounds?.length || 0] : null;
   });
-  const hash = JSON.stringify([guestId, S.cfg.total_privacy_mode, S.cfg.tournaments_enabled, playerHash, tournamentHash, draftHash, upcomingSessions.map(s => {
+  const hash = JSON.stringify([guestId, isAdmin, S.cfg.total_privacy_mode, S.cfg.tournaments_enabled, playerHash, tournamentHash, draftHash, upcomingSessions.map(s => {
     return [s.id || s.date, s.date, s.timeStart, s.timeEnd, s.name, s.price, s.cancelHours, s.billingDeferred, s.courts, s.waitlist, s.note, s.location, s.charged, s.noBilling, s.disabledCourts, s.cancelled, s.courtNames];
   })]);
   if (window._lastSessionHash === hash) return;
@@ -1431,14 +1441,15 @@ function buildSessionCard(dateOrSess, isNextSession = false) {
 
   const chargedBadge = sess.charged ? `<span class="badge bg-neu">${t('session.charged')}</span>` : '';
 
-  const teamBtn = isNextSession && filled >= 2
+  const canUseTools = Boolean(isAdmin || meIn);
+  const teamBtn = canUseTools && isNextSession && filled >= 2
     ? `<button class="btn btn-sec btn-sm" onclick="openTeamRandomizer('${sessId}')" data-i18n-title="teams.title"><i data-lucide="shuffle"></i> ${t('session.shuffle_teams')}</button>`
     : '';
 
   const trEnabled = isTournamentsEnabled();
-  const localDraft = (trEnabled && guestId) ? getLocalTournamentDraft(sessId) : null;
+  const localDraft = (trEnabled && canUseTools) ? getLocalTournamentDraft(sessId) : null;
   let tournamentStartBtn = '';
-  if (trEnabled && guestId && isNextSession && filled >= 4) {
+  if (trEnabled && canUseTools && isNextSession && filled >= 4) {
     if (localDraft && localDraft.step !== 'setup') {
       const prog = getTournamentDraftProgress(localDraft);
       const rKey = localDraft.mode === 'sets' ? 'tournament.sets_resume_btn' : 'tournament.resume_btn';
@@ -7703,6 +7714,8 @@ async function adminDoAddWl(date, pid) {
 let _teamDate = null;
 
 function openTeamRandomizer(date) {
+  const sess = S.sessions.find(s => s.id === date || s.date === date);
+  if (!canUseSessionToolsFor(sess)) return;
   _teamDate = date;
   shuffleTeams();
   openMo('mo-teams');
@@ -8285,6 +8298,7 @@ function openTournamentModal(sessId) {
     return;
   }
   const sess = getOrSess(sessId);
+  if (sess && !canUseSessionToolsFor(sess)) return;
   const existing = getLocalTournamentDraft(sessId);
   if (existing && existing.step !== 'setup') {
     _trState = existing;
