@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:534
-const CLIENT_BUILD = 534;
+// built:535
+const CLIENT_BUILD = 535;
 let S = {
   players: [],
   transactions: [],
@@ -8631,24 +8631,33 @@ function renderTournamentStandingsTableHtml(standings, captionText) {
 
 function renderTournamentReadOnlyRoundsHtml(rounds, players) {
   const nameMap = new Map((players || []).map(p => [p.id, p.name]));
+  const fmtTeam = (ids) => (ids || []).map(id => {
+    const label = esc(nameMap.get(id) || '?');
+    const isMe = guestId && baseId(id) === guestId && !String(id).includes('|');
+    return isMe ? `<span class="tr-ro-me">${label}</span>` : label;
+  }).join(' & ');
   return `<div class="tr-summary-rounds">${(rounds || []).map(rd => `
-    <div class="tr-match-card">
-      <div class="tr-match-head">
+    <div class="tr-ro-round">
+      <div class="tr-ro-round-head">
         <span class="court-mixer-title">${esc(t('tournament.round_label').replace('{n}', rd.round))}</span>
       </div>
       ${(rd.matches || []).map(m => {
         const scored = m.scoreA !== null && m.scoreA !== undefined && m.scoreB !== null && m.scoreB !== undefined;
-        const aNames = (m.teamA || []).map(id => esc(nameMap.get(id) || '?')).join(' & ');
-        const bNames = (m.teamB || []).map(id => esc(nameMap.get(id) || '?')).join(' & ');
-        return `<div class="tr-match-head" style="padding:4px 0;border-top:1px solid oklch(from var(--tx) l c h / .06)">
-          <div style="min-width:0;flex:1">
-            <div class="txxs txm">${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}</div>
-            <div class="txsm" style="font-weight:600">${aNames} <span class="txm">${esc(t('teams.vs'))}</span> ${bNames}</div>
+        const clsA = scored ? (m.scoreA > m.scoreB ? ' win' : (m.scoreA < m.scoreB ? ' lose' : ' draw')) : '';
+        const clsB = scored ? (m.scoreB > m.scoreA ? ' win' : (m.scoreB < m.scoreA ? ' lose' : ' draw')) : '';
+        return `<div class="tr-ro-match">
+          <div class="tr-ro-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}</div>
+          <div class="tr-ro-team${clsA}">
+            <span class="tr-ro-names">${fmtTeam(m.teamA)}</span>
+            <span class="tr-ro-score">${scored ? m.scoreA : '–'}</span>
           </div>
-          <span class="tr-score-readonly">${scored ? `${m.scoreA} : ${m.scoreB}` : esc(t('tournament.open_badge'))}</span>
+          <div class="tr-ro-team${clsB}">
+            <span class="tr-ro-names">${fmtTeam(m.teamB)}</span>
+            <span class="tr-ro-score">${scored ? m.scoreB : '–'}</span>
+          </div>
         </div>`;
       }).join('')}
-      ${(rd.bench || []).length > 0 ? `<div class="txxs txm">${esc(t('teams.bench'))}: ${(rd.bench || []).map(id => esc(nameMap.get(id) || '?')).join(', ')}</div>` : ''}
+      ${(rd.bench || []).length > 0 ? `<div class="tr-ro-bench">${esc(t('teams.bench'))}: ${(rd.bench || []).map(id => esc(nameMap.get(id) || '?')).join(', ')}</div>` : ''}
     </div>
   `).join('')}</div>`;
 }
@@ -8869,7 +8878,7 @@ function renderTournamentModal() {
   const prog = getTournamentDraftProgress(_trState);
   const summaryTab = _trState.summaryTab === 'rounds' ? 'rounds' : 'standings';
 
-  const summaryTabsHtml = `
+  const summaryTabsHtml = `<div class="tr-sticky-tabs">
     <div class="seg-tabs seg-tabs-full" role="tablist">
       <button type="button" class="seg-tab${summaryTab === 'standings' ? ' active' : ''}" role="tab" aria-selected="${summaryTab === 'standings' ? 'true' : 'false'}" onclick="trSetSummaryTab('standings')">
         <i data-lucide="trophy"></i> <span>${esc(t('tournament.tab_standings'))}</span>
@@ -8878,7 +8887,7 @@ function renderTournamentModal() {
         <i data-lucide="list-ordered"></i> <span>${esc(t('tournament.tab_rounds'))}</span>
       </button>
     </div>
-  `;
+  </div>`;
 
   bodyEl.innerHTML = `
     <div class="tr-notice-box">
@@ -8950,20 +8959,22 @@ function renderTournamentResultModal() {
     </button>`).join('')}
   </div>` : '';
 
-  const metaHtml = `<div class="tr-archive-meta">
-    <span class="badge bg-neu"><i data-lucide="calendar" style="width:11px;height:11px"></i> ${esc(fmtD(tr.sessionDate))}</span>
-    <span class="badge bg-neu">${esc(t('tournament.meta_summary').replace('{points}', tr.pointsPerRound).replace('{rounds}', tr.roundsCount).replace('{players}', (tr.players || []).length))}</span>
-    ${tr.createdByName ? `<span class="badge bg-sec">${esc(t('tournament.saved_by').replace('{name}', tr.createdByName))}</span>` : ''}
+  const metaHtml = `<div class="tr-res-meta">
+    <div class="tr-res-meta-row">
+      <span class="badge bg-neu"><i data-lucide="calendar" style="width:11px;height:11px"></i> ${esc(fmtD(tr.sessionDate))}</span>
+      <span class="badge bg-neu">${esc(t('tournament.meta_summary').replace('{points}', tr.pointsPerRound).replace('{rounds}', tr.roundsCount).replace('{players}', (tr.players || []).length))}</span>
+    </div>
+    ${tr.createdByName ? `<div class="tr-res-meta-by">${esc(t('tournament.saved_by').replace('{name}', tr.createdByName))}</div>` : ''}
   </div>`;
 
-  const tabsHtml = `<div class="seg-tabs seg-tabs-full" role="tablist">
+  const tabsHtml = `<div class="tr-sticky-tabs"><div class="seg-tabs seg-tabs-full" role="tablist">
     <button type="button" class="seg-tab${_trResultCtx.tab === 'standings' ? ' active' : ''}" role="tab" aria-selected="${_trResultCtx.tab === 'standings' ? 'true' : 'false'}" onclick="trResSetTab('standings')">
       <i data-lucide="trophy"></i> <span>${esc(t('tournament.tab_standings'))}</span>
     </button>
     <button type="button" class="seg-tab${_trResultCtx.tab === 'rounds' ? ' active' : ''}" role="tab" aria-selected="${_trResultCtx.tab === 'rounds' ? 'true' : 'false'}" onclick="trResSetTab('rounds')">
       <i data-lucide="list-ordered"></i> <span>${esc(t('tournament.tab_rounds'))}</span>
     </button>
-  </div>`;
+  </div></div>`;
 
   const contentHtml = _trResultCtx.tab === 'rounds'
     ? renderTournamentReadOnlyRoundsHtml(tr.rounds, tr.players)

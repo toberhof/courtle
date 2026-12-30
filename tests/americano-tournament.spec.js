@@ -307,6 +307,20 @@ test.describe('Americano Tournament Mode', () => {
     await expect(resModal).toHaveClass(/open/);
     await expect(resModal.locator('.tr-table tbody tr')).toHaveCount(4);
     await expect(resModal.locator('button:has-text("Im Turnier-Archiv öffnen")')).toHaveCount(0);
+
+    // Switch to Rounds tab and verify tabs are never squished and 2-row scoreboard cards render cleanly
+    await resModal.locator('button[role="tab"]:has-text("Runden")').click();
+    const tabsBox = await resModal.locator('.seg-tabs').boundingBox();
+    expect(tabsBox).not.toBeNull();
+    expect(tabsBox.height).toBeGreaterThanOrEqual(32);
+    await expect(resModal.locator('.tr-ro-round')).toHaveCount(3);
+    await expect(resModal.locator('.tr-ro-match')).toHaveCount(3);
+    await expect(resModal.locator('.tr-ro-team.win')).toHaveCount(2);
+    await expect(resModal.locator('.tr-ro-team.lose')).toHaveCount(2);
+    const roOverflows = await page.evaluate(() =>
+      [...document.querySelectorAll('#mo-tournament-result .tr-ro-team')].some(el => el.scrollWidth > el.clientWidth + 1)
+    );
+    expect(roOverflows).toBe(false);
     await page.click('#mo-tournament-result .mo-close');
 
     // Non-participating player (Spieler 5) must NOT see the result button

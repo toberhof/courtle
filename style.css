@@ -4737,6 +4737,9 @@ body:has(.pin-modal-overlay.open) {
   overscroll-behavior: contain;
   padding: 2px;
 }
+.tr-modal-body > * {
+  flex-shrink: 0;
+}
 
 .tr-setup-section {
   background: var(--sur2);
@@ -5570,5 +5573,128 @@ body:has(.pin-modal-overlay.open) {
 
 .tr-rank-cell {
   font-weight: 800;
+}
+
+/* ── Result Tabs, Metadata & 2-Row Scoreboard Cards ── */
+.tr-sticky-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--sur);
+  padding: 2px 0 6px;
+  margin-top: -2px;
+}
+
+.tr-res-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tr-res-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.tr-res-meta-by {
+  font-size: 11px;
+  color: var(--txm);
+  padding-left: 2px;
+}
+
+.tr-ro-round {
+  background: var(--sur2);
+  border: 1px solid oklch(from var(--tx) l c h / .08);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+}
+.tr-ro-round-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: oklch(from var(--tx) l c h / .03);
+  border-bottom: 1px solid oklch(from var(--tx) l c h / .06);
+}
+.tr-ro-match {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tr-ro-match + .tr-ro-match {
+  border-top: 1px solid oklch(from var(--tx) l c h / .07);
+}
+.tr-ro-court {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--txm);
+}
+.tr-ro-team {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.tr-ro-names {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--tx);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.tr-ro-team.win .tr-ro-names {
+  font-weight: 700;
+  color: var(--tx);
+}
+.tr-ro-team.lose .tr-ro-names {
+  font-weight: 500;
+  color: var(--txm);
+}
+.tr-ro-me {
+  color: var(--pri);
+  font-weight: 800;
+}
+.tr-ro-score {
+  min-width: 38px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--bor);
+  background: var(--sur);
+  color: var(--tx);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tr-ro-team.win .tr-ro-score {
+  background: oklch(from var(--pri) l c h / .15);
+  border-color: oklch(from var(--pri) l c h / .40);
+  color: var(--pri);
+  font-weight: 800;
+}
+.tr-ro-team.lose .tr-ro-score {
+  color: var(--txm);
+  font-weight: 600;
+  opacity: .8;
+}
+.tr-ro-bench {
+  padding: 7px 12px;
+  border-top: 1px dashed oklch(from var(--tx) l c h / .10);
+  font-size: 11px;
+  color: var(--txm);
 }
 
