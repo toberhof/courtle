@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:540
-const CLIENT_BUILD = 540;
+// built:541
+const CLIENT_BUILD = 541;
 let S = {
   players: [],
   transactions: [],
@@ -20,9 +20,14 @@ let S = {
     sroccurrences: '6',
     srtimestart: '19:00',
     srtimeend: '21:00',
-    total_privacy_mode: '0'
+    total_privacy_mode: '0',
+    tournaments_enabled: '0'
   }
 };
+
+function isTournamentsEnabled() {
+  return S.cfg?.tournaments_enabled === '1';
+}
 window.S = S;
 let isAdmin = localStorage.getItem('isAdmin') === '1';
 Object.defineProperty(window, 'isAdmin', {
@@ -1281,7 +1286,7 @@ function renderSessions() {
     const d = getLocalTournamentDraft(s.id || s.date);
     return d ? [d.sessionId, d.updatedAt, d.rounds?.length || 0] : null;
   });
-  const hash = JSON.stringify([guestId, S.cfg.total_privacy_mode, playerHash, tournamentHash, draftHash, upcomingSessions.map(s => {
+  const hash = JSON.stringify([guestId, S.cfg.total_privacy_mode, S.cfg.tournaments_enabled, playerHash, tournamentHash, draftHash, upcomingSessions.map(s => {
     return [s.id || s.date, s.date, s.timeStart, s.timeEnd, s.name, s.price, s.cancelHours, s.billingDeferred, s.courts, s.waitlist, s.note, s.location, s.charged, s.noBilling, s.disabledCourts, s.cancelled, s.courtNames];
   })]);
   if (window._lastSessionHash === hash) return;
@@ -1430,9 +1435,10 @@ function buildSessionCard(dateOrSess, isNextSession = false) {
     ? `<button class="btn btn-sec btn-sm" onclick="openTeamRandomizer('${sessId}')" data-i18n-title="teams.title"><i data-lucide="shuffle"></i> ${t('session.shuffle_teams')}</button>`
     : '';
 
-  const localDraft = guestId ? getLocalTournamentDraft(sessId) : null;
+  const trEnabled = isTournamentsEnabled();
+  const localDraft = (trEnabled && guestId) ? getLocalTournamentDraft(sessId) : null;
   let tournamentStartBtn = '';
-  if (guestId && isNextSession && filled >= 4) {
+  if (trEnabled && guestId && isNextSession && filled >= 4) {
     if (localDraft && localDraft.step !== 'setup') {
       const prog = getTournamentDraftProgress(localDraft);
       const rKey = localDraft.mode === 'sets' ? 'tournament.sets_resume_btn' : 'tournament.resume_btn';
@@ -1441,7 +1447,7 @@ function buildSessionCard(dateOrSess, isNextSession = false) {
       tournamentStartBtn = `<button class="btn btn-sec btn-sm" onclick="openTournamentModal('${sessId}')"><i data-lucide="trophy"></i> ${t('tournament.start_btn')}</button>`;
     }
   }
-  const savedForSess = isAdmin ? getTournamentsForSession(sessId) : getMyTournamentsForSession(sessId);
+  const savedForSess = trEnabled ? (isAdmin ? getTournamentsForSession(sessId) : getMyTournamentsForSession(sessId)) : [];
   const tournamentResultBtn = savedForSess.length > 0 && (!privacy)
     ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}', ${isAdmin ? 'false' : 'true'})"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${savedForSess.length > 1 ? ` (${savedForSess.length})` : ''}</button>`
     : '';
@@ -3074,7 +3080,7 @@ function renderAdminPlan(keepDetailsOpen) {
           ${!isCancelled && !sess.charged && sess.noBilling ? `<button class="btn btn-sec btn-sm" onclick="toggleNoBillingSession('${sessId}', false)" type="button"><i data-lucide="rotate-ccw"></i> <span>${esc(t('billing.enable_billing', 'Abrechnung aktivieren'))}</span></button>` : ''}
           ${sess.billingDeferred && !sess.noBilling ? `<button class="btn btn-sec btn-sm" onclick="deferBillingSession('${sessId}', false)" type="button"><i data-lucide="rotate-ccw"></i> <span>${t('billing.undefer')}</span></button>` : ''}
           ${isAwaiting ? `<button class="btn btn-sec btn-sm" onclick="deferBillingSession('${sessId}', true)" type="button"><i data-lucide="clock"></i> <span>${t('billing.defer')}</span></button>` : ''}
-          ${!isCancelled && filled >= 4 ? (() => {
+          ${isTournamentsEnabled() && !isCancelled && filled >= 4 ? (() => {
             const trDraft = getLocalTournamentDraft(sessId);
             if (trDraft && trDraft.step !== 'setup') {
               const prog = getTournamentDraftProgress(trDraft);
@@ -3083,7 +3089,7 @@ function renderAdminPlan(keepDetailsOpen) {
             }
             return `<button class="btn btn-sec btn-sm" onclick="openTournamentModal('${sessId}')" type="button"><i data-lucide="trophy"></i> <span>${esc(t('tournament.start_btn'))}</span></button>`;
           })() : ''}
-          ${getTournamentsForSession(sessId).length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}')" type="button"><i data-lucide="trophy"></i> <span>${esc(t('tournament.result_short'))}</span></button>` : ''}
+          ${isTournamentsEnabled() && getTournamentsForSession(sessId).length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}')" type="button"><i data-lucide="trophy"></i> <span>${esc(t('tournament.result_short'))}</span></button>` : ''}
         </div>
         <div class="plan-actions-right">
           <button class="btn btn-sec btn-sm ${showDetails ? 'active-toggle' : ''}" id="plan-edit-toggle-btn" onclick="togglePlanDetails()" type="button" title="${esc(t('planner.edit_details'))}">
@@ -5361,7 +5367,7 @@ function sessionCard(entry) {
         <div class="bk-head-actions">
           ${statusBadge}
           ${guestCount ? `<span class="badge bg-sec">${guestCount} ${t('misc.guest')}${guestCount > 1 ? (getLocale() === 'de' ? 'e' : '') : ''}</span>` : ''}
-          ${mySessTournaments.length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}', true)"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${mySessTournaments.length > 1 ? ` (${mySessTournaments.length})` : ''}</button>` : ''}
+          ${isTournamentsEnabled() && mySessTournaments.length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}', true)"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${mySessTournaments.length > 1 ? ` (${mySessTournaments.length})` : ''}</button>` : ''}
           ${!isPast ? `<button class="btn btn-sec btn-sm" onclick="downloadSessionCalendar('${sessId}')"><i data-lucide="calendar-plus"></i> ${t('session.add_to_calendar')}</button>` : ''}
           ${!sess.charged && isWithinCancelWindow(sess) ? `<button class="btn btn-dan btn-sm" onclick="openLeaveConfirm('${sessId}')"><i data-lucide="log-out"></i> ${t('session.leave')}</button>` : ''}
         </div>
@@ -6473,6 +6479,8 @@ function syncSettings(force = false) {
     if (showTeamPool) showTeamPool.checked = S.cfg.show_team_pool !== '0';
     const showRunwayBanner = document.getElementById('disp-show-runway-banner');
     if (showRunwayBanner) showRunwayBanner.checked = S.cfg.show_runway_banner !== '0';
+    const tournamentsEnabledEl = document.getElementById('disp-tournaments-enabled');
+    if (tournamentsEnabledEl) tournamentsEnabledEl.checked = isTournamentsEnabled();
     const autoCompact = document.getElementById('sys-auto-compact-slots');
     if (autoCompact) autoCompact.checked = S.cfg.auto_compact_slots === '1';
     const teamName = document.getElementById('disp-team-name');
@@ -6568,6 +6576,7 @@ async function saveSettings(silent = false) {
         show_cancel_deadline: document.getElementById('disp-show-cancel-deadline')?.checked ? '1' : '0',
         show_team_pool: document.getElementById('disp-show-team-pool')?.checked ? '1' : '0',
         show_runway_banner: document.getElementById('disp-show-runway-banner')?.checked ? '1' : '0',
+        tournaments_enabled: document.getElementById('disp-tournaments-enabled')?.checked ? '1' : '0',
         currency: document.getElementById('sr-currency')?.value.trim() || '€',
         system_language: document.getElementById('sys-language')?.value || '',
         time_format: document.getElementById('disp-time-format')?.value || '24h',
@@ -6581,6 +6590,8 @@ async function saveSettings(silent = false) {
         applyRole();
         window._lastSessionHash = null;
         if (typeof renderSessions === 'function') renderSessions();
+        if (document.getElementById('view-my-history')?.classList.contains('active') && typeof renderMyHistory === 'function') renderMyHistory();
+        if (isAdmin && document.getElementById('view-admin-plan')?.classList.contains('active') && typeof renderAdminPlan === 'function') renderAdminPlan();
         if (typeof renderMyTransactions === 'function') renderMyTransactions();
         if (isAdmin && typeof renderBilling === 'function') renderBilling();
 
@@ -8268,6 +8279,7 @@ function getTournamentDraftProgress(draft) {
 }
 
 function openTournamentModal(sessId) {
+  if (!isTournamentsEnabled()) return;
   if (!guestId) {
     openWelcomeModal();
     return;
@@ -9343,7 +9355,10 @@ function renderTournamentModal() {
 
   if (_trState.step === 'setup') {
     const isSets = _trState.mode === 'sets';
-    if (titleEl) titleEl.textContent = isSets ? t('tournament.sets_modal_title') : t('tournament.modal_title');
+    if (titleEl) {
+      const titleText = isSets ? t('tournament.sets_modal_title') : t('tournament.modal_title');
+      titleEl.innerHTML = `<span class="tr-play-head-wrap"><span>${esc(titleText)}</span><span class="beta-pill">${esc(t('misc.beta'))}</span></span>`;
+    }
     if (subEl) { subEl.style.display = ''; subEl.textContent = isSets ? t('tournament.sets_setup_subtitle') : t('tournament.setup_subtitle'); }
     const selCount = _trState.selectedPlayerIds.length;
     const cycleLen = getExactWhistCycleLen(selCount, _trState.courtsCount);
@@ -9787,6 +9802,7 @@ function renderTournamentModal() {
 }
 
 function openSessionTournaments(sessId, onlyMine = false) {
+  if (!isTournamentsEnabled()) return;
   const list = (onlyMine || !isAdmin) ? getMyTournamentsForSession(sessId) : getTournamentsForSession(sessId);
   if (!list.length) return;
   _trResultCtx = { list, index: 0, tab: 'standings' };
@@ -9795,6 +9811,7 @@ function openSessionTournaments(sessId, onlyMine = false) {
 }
 
 function openTournamentResult(tournamentId) {
+  if (!isTournamentsEnabled()) return;
   const tr = (S.tournaments || []).find(x => x.id === tournamentId);
   if (!tr) return;
   const list = tr.sessionId ? getTournamentsForSession(tr.sessionId) : [tr];

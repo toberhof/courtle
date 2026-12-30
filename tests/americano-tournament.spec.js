@@ -9,7 +9,7 @@ function tomorrowDateStr() {
   return d.toISOString().split('T')[0];
 }
 
-async function createPlayersAndSession(request, count) {
+async function createPlayersAndSession(request, count, { enableTournaments = true } = {}) {
   await request.post('/api.php/test-reset');
 
   const adminRes = await request.post('/api.php/players', {
@@ -25,9 +25,11 @@ async function createPlayersAndSession(request, count) {
   const adminAuth = await authRes.json();
   const H = { 'Content-Type': 'application/json', 'X-Token': adminAuth.token };
 
+  const cfgData = { cost: '12', courts: '2', team_name: 'Americano Club' };
+  if (enableTournaments) cfgData.tournaments_enabled = '1';
   await request.put('/api.php/config', {
     headers: H,
-    data: { cost: '12', courts: '2', team_name: 'Americano Club' },
+    data: cfgData,
   });
 
   const players = [admin];
@@ -857,6 +859,85 @@ test.describe('Americano Tournament Mode', () => {
     await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
     await expect(page.locator('#view-my-history')).toHaveClass(/active/);
     await expect(page.locator('#view-my-history button:has-text("Turnier-Ergebnis")')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('7. Beta feature flag: default OFF for new instances, Admin Settings toggle ON/OFF', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const { admin, adminToken, players, sess, date } = await createPlayersAndSession(request, 8, { enableTournaments: false });
+
+    // API defaults to '0' and blocks tournament creation while disabled
+    const cfg = await (await request.get('/api.php/config')).json();
+    expect(cfg.tournaments_enabled).toBe('0');
+
+    const blockedRes = await request.post('/api.php/tournaments', {
+      headers: { 'Content-Type': 'application/json', 'X-Token': adminToken },
+      data: {
+        sessionId: sess.id,
+        sessionDate: date,
+        mode: 'americano',
+        pointsPerRound: 24,
+        courtsCount: 2,
+        players: players.map(p => ({ id: p.id, name: p.name, isGuest: false })),
+        rounds: [{
+          round: 1,
+          matches: [{
+            courtIndex: 0,
+            courtName: 'Center Court',
+            teamA: [players[0].id, players[1].id],
+            teamB: [players[2].id, players[3].id],
+            scoreA: 14,
+            scoreB: 10,
+          }],
+          bench: players.slice(4).map(p => p.id),
+        }],
+      },
+    });
+    expect(blockedRes.status()).toBe(403);
+
+    // Login as Admin -> Tournament buttons hidden, Court Mixer still visible
+    await loginInBrowser(page, adminToken, admin.id);
+    await expect(page.locator('#view-sessions button:has-text("Turnier starten")')).toHaveCount(0);
+    await expect(page.locator('#view-sessions .sc.next-up button:has-text("Court Mixer")')).toBeVisible();
+
+    await page.evaluate(() => { showView('admin-plan'); });
+    await expect(page.locator('#view-admin-plan')).toHaveClass(/active/);
+    await expect(page.locator('#view-admin-plan button:has-text("Turnier starten")')).toHaveCount(0);
+
+    // Open Admin Settings -> switch is OFF and clearly labeled Beta
+    await page.evaluate(() => { showView('settings'); });
+    await expect(page.locator('#view-settings')).toHaveClass(/active/);
+    const toggle = page.locator('#disp-tournaments-enabled');
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator('label[for="disp-tournaments-enabled"] .beta-pill')).toBeVisible();
+
+    // Turn ON -> wait for PUT /config -> button appears with Beta badge inside modal
+    await Promise.all([
+      page.waitForResponse(resp => resp.url().includes('/config') && resp.request().method() === 'PUT'),
+      page.locator('label[for="disp-tournaments-enabled"]').click(),
+    ]);
+    await expect(toggle).toBeChecked();
+
+    await page.evaluate(() => { showView('sessions'); });
+    const startBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier starten")');
+    await expect(startBtn).toBeVisible();
+    await startBtn.click();
+    await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+    await expect(page.locator('#mo-tournament-title .beta-pill')).toBeVisible();
+    await page.click('#mo-tournament .mo-close');
+
+    // Turn OFF again -> button disappears
+    await page.evaluate(() => { showView('settings'); });
+    await Promise.all([
+      page.waitForResponse(resp => resp.url().includes('/config') && resp.request().method() === 'PUT'),
+      page.locator('label[for="disp-tournaments-enabled"]').click(),
+    ]);
+    await expect(toggle).not.toBeChecked();
+    await page.evaluate(() => { showView('sessions'); });
+    await expect(page.locator('#view-sessions button:has-text("Turnier starten")')).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });

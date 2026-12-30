@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!--built:540-->
+<!--built:541-->
 <html lang="de" data-theme="light">
 <head>
 <meta charset="UTF-8">
@@ -50,11 +50,11 @@ if ('serviceWorker' in navigator) {
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Courtle</title>
-<link rel="stylesheet" href="style.css?build=540">
+<link rel="stylesheet" href="style.css?build=541">
 <link rel="apple-touch-icon" href="courtle-icon-180.png">
 <script src="/vendor/lucide/lucide.js" defer></script>
-<script src="i18n.js?build=540" defer></script>
-<script src="app.js?build=540" defer></script>
+<script src="i18n.js?build=541" defer></script>
+<script src="app.js?build=541" defer></script>
 
 <div class="app-shell">
 
@@ -661,6 +661,26 @@ if ('serviceWorker' in navigator) {
         </div>
       </div>
 
+      <!-- Section: Beta-Funktionen -->
+      <div class="settings-group-title">
+        <i data-lucide="flask-conical" style="width:14px;height:14px"></i>
+        <span data-i18n="settings.section_beta">Beta-Funktionen</span>
+      </div>
+      <div class="settings-group">
+        <div class="settings-row">
+          <div class="settings-label">
+            <label class="settings-title settings-title-inline" for="disp-tournaments-enabled"><span data-i18n="settings.tournaments_enabled">Turnier- & Spieltag-Modus</span> <span class="beta-pill" data-i18n="misc.beta">Beta</span></label>
+            <p class="settings-desc" data-i18n="settings.tournaments_enabled_hint">Aktiviert Americano-Turnier und Satz-Spieltag (Gewinner vs. Gewinner) in Sessions, Buchungen und im Planer.</p>
+          </div>
+          <div class="settings-control">
+            <label class="switch">
+              <input type="checkbox" id="disp-tournaments-enabled" onchange="settingsAutoSave()">
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
       <!-- Hidden test hooks for backward compatibility -->
       <button class="btn btn-pri btn-sm" onclick="saveDisplaySettings()" style="display:none" aria-hidden="true"></button>
     </div>
@@ -843,7 +863,7 @@ if ('serviceWorker' in navigator) {
     Courtle
   </span><br>
   <span data-i18n="footer.tagline">Buchen · Spielen · Teilen</span><br>
-  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 540)</span>
+  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 541)</span>
 
 </footer>
 

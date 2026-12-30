@@ -3615,6 +3615,27 @@ body:has(.pin-modal-overlay.open) {
   margin: 0;
   cursor: pointer;
 }
+.settings-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.beta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-full);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  background: oklch(from var(--gld) l c h / .16);
+  border: 1px solid oklch(from var(--gld) l c h / .50);
+  color: color-mix(in srgb, var(--gld) 82%, var(--tx));
+  line-height: 1.4;
+  vertical-align: middle;
+}
 .settings-desc {
   font-size: var(--text-xs);
   color: var(--txm);

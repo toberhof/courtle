@@ -3083,6 +3083,7 @@ function handle_config_get(): void {
     $rows = db()->query("SELECT key, value FROM config WHERE key != 'admin_pin_hash'")->fetchAll();
     $out = [];
     foreach ($rows as $r) $out[$r['key']] = $r['value'];
+    $out['tournaments_enabled'] = $out['tournaments_enabled'] ?? '0';
     $out['server_build'] = get_server_build();
     $out['email_notifications_configured'] = is_resend_configured();
     json_out($out);
@@ -3115,6 +3116,7 @@ function handle_config_set(): void {
         'show_cancel_deadline',
         'show_team_pool',
         'show_runway_banner',
+        'tournaments_enabled',
         'system_language',
         'time_format',
         'date_format',
@@ -3137,6 +3139,7 @@ function handle_config_set(): void {
         if ($k === 'show_cancel_deadline' && !in_array($v, ['0', '1'], true)) continue;
         if ($k === 'show_team_pool' && !in_array($v, ['0', '1'], true)) continue;
         if ($k === 'show_runway_banner' && !in_array($v, ['0', '1'], true)) continue;
+        if ($k === 'tournaments_enabled' && !in_array($v, ['0', '1'], true)) continue;
         if ($k === 'currency' && (mb_strlen($v) < 1 || mb_strlen($v) > 5)) continue;
         if ($k === 'system_language' && $v !== '' && !in_array($v, ['de', 'en', 'es', 'it', 'fr', 'pt'], true)) continue;
         if ($k === 'time_format' && !in_array($v, ['24h', '12h'], true)) continue;
@@ -3914,8 +3917,15 @@ function format_tournament_row(array $r): array {
     ];
 }
 
+function is_tournaments_enabled(PDO $db): bool {
+    return $db->query("SELECT value FROM config WHERE key='tournaments_enabled'")->fetchColumn() === '1';
+}
+
 function handle_tournaments_list(): void {
     $db = db();
+    if (!is_tournaments_enabled($db)) {
+        json_out([]);
+    }
     $totalPrivacy = $db->query("SELECT value FROM config WHERE key='total_privacy_mode'")->fetchColumn() === '1';
     $privacyMode  = $db->query("SELECT value FROM config WHERE key='privacy_mode'")->fetchColumn() === '1';
     if (($totalPrivacy || $privacyMode) && !token_valid()) {
@@ -3951,6 +3961,9 @@ function handle_tournaments_list(): void {
 function handle_tournament_create(): void {
     require_auth(false); // Alle angemeldeten Spieler & Admins dürfen speichern
     $db = db();
+    if (!is_tournaments_enabled($db)) {
+        err('Tournament mode is disabled.', 403);
+    }
     $b = body();
 
     $mode = (string)($b['mode'] ?? 'americano');
