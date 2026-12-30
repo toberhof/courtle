@@ -101,8 +101,21 @@ test.describe('Americano Tournament Mode', () => {
     await page.click('#tr-start-confirm-btn');
     await expect(modal.locator('.tr-round-pill')).toHaveCount(7);
 
-    // Verify exact Whist schedule in localStorage draft
+    // Reshuffle pairings button is visible before first score is entered
+    const reshuffleBtn = page.locator('#tr-reshuffle-btn');
+    await expect(reshuffleBtn).toBeVisible();
     const sessId = sess.id || sess.date;
+    const round1Sig = async () => page.evaluate((sid) => {
+      const d = JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid));
+      return d.rounds[0].matches.map(m => [m.teamA.slice().sort().join('+'), m.teamB.slice().sort().join('+')].sort().join('v')).sort().join('|');
+    }, sessId);
+    const sigBefore = await round1Sig();
+    await reshuffleBtn.click();
+    const sigAfter1 = await round1Sig();
+    expect(sigAfter1).not.toBe(sigBefore);
+    await reshuffleBtn.click();
+
+    // Verify exact Whist schedule in localStorage draft after reshuffling
     const draft = await page.evaluate((sid) => {
       const raw = localStorage.getItem('courtle_americano_draft_' + sid);
       return raw ? JSON.parse(raw) : null;
@@ -163,10 +176,12 @@ test.describe('Americano Tournament Mode', () => {
     await expect(scorePicker).not.toHaveClass(/open/);
     await expect(page.locator('#tr-score-0-0-a')).toHaveText('15');
     await expect(page.locator('#tr-score-0-0-b')).toHaveText('9');
+    // Reshuffle button disappears once a score has been recorded
+    await expect(page.locator('#tr-reshuffle-btn')).toHaveCount(0);
 
-    // Reload and verify auto-save persistence
+    // Reload and verify auto-save persistence with round-based resume label
     await page.reload();
-    const resumeBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier fortsetzen (1/14)")');
+    const resumeBtn = page.locator('#view-sessions .sc.next-up button:has-text("Turnier fortsetzen (Runde 1/7)")');
     await expect(resumeBtn).toBeVisible();
     await resumeBtn.click();
     await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
@@ -179,15 +194,19 @@ test.describe('Americano Tournament Mode', () => {
     await page.click('#tr-footer-next-btn');
     await expect(page.locator('#mo-tournament-title')).toContainText('Runde 2 / 7');
 
-    // Switch to Standings tab -> Finish button appears for early finish
+    // Switch to Standings tab -> Finish button appears for early finish & full table shown (no podium)
     await page.click('#mo-tournament button[role="tab"]:has-text("Tabelle")');
+    await expect(page.locator('#mo-tournament .tr-podium')).toHaveCount(0);
+    await expect(page.locator('#mo-tournament .tr-table tbody tr')).toHaveCount(8);
     await expect(page.locator('#tr-finish-btn')).toBeVisible();
 
-    // Finish early -> confirm open matches -> close without saving -> confirm
+    // Finish early -> confirm open matches -> verify full 8-row summary table immediately -> close without saving
     await page.click('#tr-finish-btn');
     await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
     await page.click('#mo-confirm-btn');
 
+    await expect(page.locator('#mo-tournament .tr-podium')).toHaveCount(0);
+    await expect(page.locator('#mo-tournament .tr-table tbody tr')).toHaveCount(8);
     await expect(page.locator('#tr-close-nosave-btn')).toBeVisible();
     await page.click('#tr-close-nosave-btn');
     await expect(page.locator('#mo-confirm')).toHaveClass(/open/);
@@ -280,10 +299,12 @@ test.describe('Americano Tournament Mode', () => {
     await expect(page.locator('#view-my-history')).toHaveClass(/active/);
     await expect(page.locator('#view-my-history button:has-text("Ergebnis")')).toBeVisible();
 
-    // Check Tournaments Archive (#view-tournaments)
+    // Check Tournaments Archive (#view-tournaments) shows full standings table on card
     await page.click(isMobile ? '#bnav-tournaments' : '#nav-tournaments');
     await expect(page.locator('#view-tournaments')).toHaveClass(/active/);
     await expect(page.locator('#tournaments-content .tr-archive-card')).toHaveCount(1);
+    await expect(page.locator('#tournaments-content .tr-archive-card .tr-podium-mini')).toHaveCount(0);
+    await expect(page.locator('#tournaments-content .tr-archive-card .tr-table tbody tr')).toHaveCount(4);
 
     await page.click('#tournaments-tab-overall');
     await expect(page.locator('#tournaments-content .tr-table tbody tr')).toHaveCount(4);
@@ -386,6 +407,7 @@ test.describe('Americano Tournament Mode', () => {
     const modal = page.locator('#mo-tournament');
     await expect(modal).toHaveClass(/tr-play-mode/);
     await expect(modal.locator('.tr-court-card')).toHaveCount(2);
+    await expect(page.locator('#tr-reshuffle-btn')).toBeVisible();
 
     // Zero horizontal overflow & both courts + footer fit inside 664px without scrolling
     const metrics = await page.evaluate(() => {

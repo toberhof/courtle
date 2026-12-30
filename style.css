@@ -5562,3 +5562,13 @@ body:has(.pin-modal-overlay.open) {
   display: none;
 }
 
+.tr-shuffle-bar {
+  display: flex;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.tr-rank-cell {
+  font-weight: 800;
+}
+

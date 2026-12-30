@@ -748,7 +748,8 @@ const I18N = {
 
       // ── Americano Tournament
       "tournament.start_btn": "Turnier starten",
-      "tournament.resume_btn": "Turnier fortsetzen ({done}/{total})",
+      "tournament.resume_btn": "Turnier fortsetzen (Runde {current}/{total})",
+      "tournament.reshuffle_btn": "Paarungen mischen",
       "tournament.view_result_btn": "Turnier-Ergebnis",
       "tournament.result_short": "Ergebnis",
       "tournament.modal_title": "Americano-Turnier",
@@ -1709,7 +1710,8 @@ const I18N = {
       "teams.bench": "Bench / Next Round",
       // ── Americano Tournament
       "tournament.start_btn": "Start tournament",
-      "tournament.resume_btn": "Resume tournament ({done}/{total})",
+      "tournament.resume_btn": "Resume tournament (Round {current}/{total})",
+      "tournament.reshuffle_btn": "Shuffle pairings",
       "tournament.view_result_btn": "Tournament result",
       "tournament.result_short": "Result",
       "tournament.modal_title": "Americano Tournament",
@@ -2656,7 +2658,8 @@ const I18N = {
       "teams.bench": "Banquillo / Siguiente ronda",
       // ── Americano Tournament
       "tournament.start_btn": "Iniciar torneo",
-      "tournament.resume_btn": "Reanudar torneo ({done}/{total})",
+      "tournament.resume_btn": "Reanudar torneo (Ronda {current}/{total})",
+      "tournament.reshuffle_btn": "Mezclar parejas",
       "tournament.view_result_btn": "Resultado del torneo",
       "tournament.result_short": "Resultado",
       "tournament.modal_title": "Torneo Americano",
@@ -3603,7 +3606,8 @@ const I18N = {
       "teams.bench": "Panchina / Prossimo turno",
       // ── Americano Tournament
       "tournament.start_btn": "Avvia torneo",
-      "tournament.resume_btn": "Riprendi torneo ({done}/{total})",
+      "tournament.resume_btn": "Riprendi torneo (Turno {current}/{total})",
+      "tournament.reshuffle_btn": "Mescola coppie",
       "tournament.view_result_btn": "Risultato torneo",
       "tournament.result_short": "Risultato",
       "tournament.modal_title": "Torneo Americano",
@@ -4548,7 +4552,8 @@ const I18N = {
       "teams.bench": "Banc / Tour suivant",
       // ── Americano Tournament
       "tournament.start_btn": "Lancer le tournoi",
-      "tournament.resume_btn": "Reprendre ({done}/{total})",
+      "tournament.resume_btn": "Reprendre (Tour {current}/{total})",
+      "tournament.reshuffle_btn": "Mélanger les paires",
       "tournament.view_result_btn": "Résultat du tournoi",
       "tournament.result_short": "Résultat",
       "tournament.modal_title": "Tournoi Americano",
@@ -5543,7 +5548,8 @@ const I18N = {
 
       // ── Americano Tournament
       "tournament.start_btn": "Iniciar torneio",
-      "tournament.resume_btn": "Continuar ({done}/{total})",
+      "tournament.resume_btn": "Continuar (Rodada {current}/{total})",
+      "tournament.reshuffle_btn": "Misturar duplas",
       "tournament.view_result_btn": "Resultado do torneio",
       "tournament.result_short": "Resultado",
       "tournament.modal_title": "Torneio Americano",
