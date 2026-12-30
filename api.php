@@ -3763,8 +3763,9 @@ function handle_session_history_get(): void {
     json_out($stmt->fetchAll());
 }
 
-// ── Tournaments (Americano) ──
-function compute_tournament_standings(array $players, array $rounds): array {
+// ── Tournaments (Americano & Sets) ──
+function compute_tournament_standings(array $players, array $rounds, string $mode = 'americano'): array {
+    $isSets = ($mode === 'sets');
     $stats = [];
     foreach ($players as $p) {
         $pid = (string)($p['id'] ?? '');
@@ -3785,7 +3786,8 @@ function compute_tournament_standings(array $players, array $rounds): array {
     }
 
     foreach ($rounds as $rd) {
-        if (!is_array($rd) || (($rd['scoring'] ?? '') === 'set')) continue;
+        if (!is_array($rd)) continue;
+        if (!$isSets && (($rd['scoring'] ?? '') === 'set')) continue;
         $matches = $rd['matches'] ?? [];
         if (!is_array($matches)) continue;
         foreach ($matches as $m) {
@@ -3822,10 +3824,12 @@ function compute_tournament_standings(array $players, array $rounds): array {
     }
 
     $firstFinalRound = null;
-    foreach ($rounds as $rd) {
-        if (is_array($rd) && (($rd['stage'] ?? '') === 'final') && (($rd['scoring'] ?? '') !== 'set')) {
-            $firstFinalRound = $rd;
-            break;
+    if (!$isSets) {
+        foreach ($rounds as $rd) {
+            if (is_array($rd) && (($rd['stage'] ?? '') === 'final') && (($rd['scoring'] ?? '') !== 'set')) {
+                $firstFinalRound = $rd;
+                break;
+            }
         }
     }
 
@@ -3856,7 +3860,13 @@ function compute_tournament_standings(array $players, array $rounds): array {
     }
     unset($row);
 
-    usort($list, function(array $a, array $b) use ($firstFinalRound): int {
+    usort($list, function(array $a, array $b) use ($firstFinalRound, $isSets): int {
+        if ($isSets) {
+            if ($b['wins'] !== $a['wins']) return $b['wins'] <=> $a['wins'];
+            if ($b['diff'] !== $a['diff']) return $b['diff'] <=> $a['diff'];
+            if ($b['points'] !== $a['points']) return $b['points'] <=> $a['points'];
+            return strcasecmp($a['name'], $b['name']);
+        }
         if ($firstFinalRound !== null) {
             $gA = $a['finalGroup'] ?? 99;
             $gB = $b['finalGroup'] ?? 99;
@@ -3871,7 +3881,9 @@ function compute_tournament_standings(array $players, array $rounds): array {
     $rank = 0;
     $prev = null;
     foreach ($list as $idx => &$row) {
-        $sig = [$firstFinalRound !== null ? ($row['finalGroup'] ?? 99) : 0, $row['points'], $row['diff'], $row['wins']];
+        $sig = $isSets
+            ? [$row['wins'], $row['diff'], $row['points']]
+            : [$firstFinalRound !== null ? ($row['finalGroup'] ?? 99) : 0, $row['points'], $row['diff'], $row['wins']];
         if ($prev !== $sig) {
             $rank = $idx + 1;
             $prev = $sig;
@@ -3942,11 +3954,15 @@ function handle_tournament_create(): void {
     $b = body();
 
     $mode = (string)($b['mode'] ?? 'americano');
-    if ($mode !== 'americano') err('Unsupported tournament mode.', 400);
+    if (!in_array($mode, ['americano', 'sets'], true)) err('Unsupported tournament mode.', 400);
 
-    $pointsPerRound = filter_var($b['pointsPerRound'] ?? null, FILTER_VALIDATE_INT);
-    if ($pointsPerRound === false || $pointsPerRound < 4 || $pointsPerRound > 99) {
-        err('pointsPerRound must be an integer between 4 and 99.', 400);
+    if ($mode === 'sets') {
+        $pointsPerRound = 0;
+    } else {
+        $pointsPerRound = filter_var($b['pointsPerRound'] ?? null, FILTER_VALIDATE_INT);
+        if ($pointsPerRound === false || $pointsPerRound < 4 || $pointsPerRound > 99) {
+            err('pointsPerRound must be an integer between 4 and 99.', 400);
+        }
     }
 
     $players = $b['players'] ?? null;
@@ -3982,8 +3998,8 @@ function handle_tournament_create(): void {
         if (!is_array($rd) || !is_array($rd['matches'] ?? null)) {
             err('Invalid round structure.', 400);
         }
-        $stage = (($rd['stage'] ?? '') === 'final') ? 'final' : 'prelim';
-        $scoring = (($rd['scoring'] ?? '') === 'set') ? 'set' : 'points';
+        $stage = ($mode === 'sets') ? 'prelim' : ((($rd['stage'] ?? '') === 'final') ? 'final' : 'prelim');
+        $scoring = ($mode === 'sets' || (($rd['scoring'] ?? '') === 'set')) ? 'set' : 'points';
         $roundPoints = $pointsPerRound;
         if ($scoring !== 'set' && array_key_exists('pointsPerRound', $rd) && $rd['pointsPerRound'] !== null) {
             $rp = filter_var($rd['pointsPerRound'], FILTER_VALIDATE_INT);
@@ -4055,11 +4071,12 @@ function handle_tournament_create(): void {
             'matches' => $cleanMatches,
             'bench'   => $cleanBench,
         ];
+        if ($mode === 'sets' || $scoring === 'set') {
+            $cleanRound['scoring'] = 'set';
+        }
         if ($stage === 'final') {
             $cleanRound['stage'] = 'final';
-            if ($scoring === 'set') {
-                $cleanRound['scoring'] = 'set';
-            } else {
+            if ($scoring !== 'set') {
                 $cleanRound['pointsPerRound'] = $roundPoints;
             }
             $rawFR = isset($rd['finalRound']) ? filter_var($rd['finalRound'], FILTER_VALIDATE_INT) : false;
@@ -4107,7 +4124,7 @@ function handle_tournament_create(): void {
 
     $roundsCount = count($cleanRounds);
     $courtsCount = max(1, (int)($b['courtsCount'] ?? count($cleanRounds[0]['matches'] ?? [1])));
-    $standings = compute_tournament_standings($cleanPlayers, $cleanRounds);
+    $standings = compute_tournament_standings($cleanPlayers, $cleanRounds, $mode);
 
     $id = uuid_v4();
     $createdBy = get_performer_id();

@@ -669,4 +669,169 @@ test.describe('Americano Tournament Mode', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('6. Satz-Spieltag (mode=sets): Gewinner vs. Gewinner, Partner mischen, Speichern & Buchungen', async ({ page, request }) => {
+    const pageErrors = [];
+    page.on('pageerror', err => pageErrors.push(err.message));
+
+    const { players, sess } = await createPlayersAndSession(request, 8);
+    const regularPlayer = players[1];
+    const pAuth = await (await request.post('/api.php/auth', {
+      data: { player_id: regularPlayer.id, pin: PLAYER_PIN },
+    })).json();
+    const sessId = sess.id || sess.date;
+    await loginInBrowser(page, pAuth.token, regularPlayer.id);
+
+    await page.click('#view-sessions .sc.next-up button:has-text("Turnier starten")');
+    await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+
+    // Switch mode tab to Satz-Spieltag
+    await page.click('#tr-mode-sets');
+    await expect(page.locator('#tr-mode-sets')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#tr-points-input')).toHaveCount(0);
+    await expect(page.locator('#tr-rounds-input')).toHaveCount(0);
+    await expect(page.locator('#tr-setup-preview .tr-preview-court')).toHaveCount(2);
+    await expect(page.locator('#tr-setup-preview .tr-preview-player')).toHaveCount(8);
+
+    const readPreviewSig = () => page.evaluate(() =>
+      [...document.querySelectorAll('#tr-setup-preview-courts .tr-preview-court')].map(card =>
+        [...card.querySelectorAll('.tr-preview-team')].map(team =>
+          [...team.querySelectorAll('.tr-preview-player span')].map(el => el.textContent.trim()).sort().join('+')
+        ).sort().join('v')
+      ).sort().join('|')
+    );
+    const sigBefore = await readPreviewSig();
+    await page.click('#tr-setup-shuffle-btn');
+    await page.waitForTimeout(260);
+    const sigAfter = await readPreviewSig();
+    expect(sigAfter).not.toBe(sigBefore);
+
+    // Start Satz-Spieltag
+    await page.click('#tr-start-confirm-btn');
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(1);
+    await expect(page.locator('#tr-sets-mix-partners-btn')).toBeVisible();
+
+    const set1Draft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
+    expect(set1Draft.mode).toBe('sets');
+    const c0Win = [...set1Draft.rounds[0].matches[0].teamA].sort();
+    const c0Lose = [...set1Draft.rounds[0].matches[0].teamB].sort();
+    const c1Lose = [...set1Draft.rounds[0].matches[1].teamA].sort();
+    const c1Win = [...set1Draft.rounds[0].matches[1].teamB].sort();
+
+    // Score Set 1 via 2-tap 0..9 picker: C1 -> 6:3 (teamA wins), C2 -> 4:6 (teamB wins)
+    const scorePicker = page.locator('#mo-tr-score-picker');
+    await page.click('#tr-score-0-0-a');
+    await expect(scorePicker.locator('.tr-score-opt')).toHaveCount(10);
+    await scorePicker.locator('.tr-score-opt[data-points="6"]').click();
+    await expect(scorePicker).toHaveClass(/open/);
+    await scorePicker.locator('.tr-score-opt[data-points="3"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-sets-mix-partners-btn')).toHaveCount(0);
+
+    await page.click('#tr-score-0-1-a');
+    await scorePicker.locator('.tr-score-opt[data-points="4"]').click();
+    await expect(scorePicker).toHaveClass(/open/);
+    await scorePicker.locator('.tr-score-opt[data-points="6"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+
+    // Add next set -> Winners vs Winners on Court 1, Losers vs Losers on Court 2
+    const addNextBtn = page.locator('#tr-sets-add-next-btn');
+    await expect(addNextBtn).toBeVisible();
+    await addNextBtn.click();
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(2);
+    await expect(page.locator('#mo-tournament .tr-court-pill.final-top')).toHaveCount(1);
+
+    const set2Draft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
+    const s2m0 = set2Draft.rounds[1].matches[0];
+    const s2m1 = set2Draft.rounds[1].matches[1];
+    expect([...s2m0.teamA].sort()).toEqual(c0Win);
+    expect([...s2m0.teamB].sort()).toEqual(c1Win);
+    expect([...s2m1.teamA].sort()).toEqual(c0Lose);
+    expect([...s2m1.teamB].sort()).toEqual(c1Lose);
+
+    // Test Partner Mix button: keeps same 4 winners on Court 1 while mixing partners, then cycles back
+    await page.click('#tr-sets-mix-partners-btn');
+    const mixedDraft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
+    const mm0 = mixedDraft.rounds[1].matches[0];
+    expect([...mm0.teamA, ...mm0.teamB].sort()).toEqual([...c0Win, ...c1Win].sort());
+    expect([...mm0.teamA].sort()).not.toEqual(c0Win);
+    await page.click('#tr-sets-mix-partners-btn');
+    await page.click('#tr-sets-mix-partners-btn');
+    const restoredDraft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
+    expect([...restoredDraft.rounds[1].matches[0].teamA].sort()).toEqual(c0Win);
+    expect([...restoredDraft.rounds[1].matches[0].teamB].sort()).toEqual(c1Win);
+
+    // Test removing unscored Set 2, then re-adding cleanly
+    await expect(page.locator('#tr-sets-remove-last-btn')).toBeVisible();
+    await page.click('#tr-sets-remove-last-btn');
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(1);
+    await page.click('#tr-sets-add-next-btn');
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(2);
+
+    // Score Set 2: C1 -> 7:5 (c0Win wins: 2W, +5, 13G; c1Win loses: 1W, 0, 11G)
+    //              C2 -> 6:0 (c0Lose wins: 1W, +3, 9G; c1Lose loses: 0W, -8, 4G)
+    await page.click('#tr-score-1-0-a');
+    await scorePicker.locator('.tr-score-opt[data-points="7"]').click();
+    await scorePicker.locator('.tr-score-opt[data-points="5"]').click();
+
+    await page.click('#tr-score-1-1-a');
+    await scorePicker.locator('.tr-score-opt[data-points="6"]').click();
+    await scorePicker.locator('.tr-score-opt[data-points="0"]').click();
+
+    // Verify Finish -> Summary -> Save to backend
+    await page.click('#tr-finish-btn');
+    await expect(page.locator('#mo-tournament .tr-table thead')).toContainText('Siege');
+    await expect(page.locator('#mo-tournament .tr-table thead')).toContainText('Games');
+    await expect(page.locator('#tr-add-finals-btn')).toHaveCount(0);
+
+    const [saveRes] = await Promise.all([
+      page.waitForResponse(resp => resp.url().includes('/tournaments') && resp.request().method() === 'POST'),
+      page.click('#tr-save-result-btn'),
+    ]);
+    expect(saveRes.status()).toBe(201);
+    const saved = await saveRes.json();
+
+    expect(saved.mode).toBe('sets');
+    expect(saved.rounds).toHaveLength(2);
+    expect(saved.rounds.every(r => r.scoring === 'set')).toBe(true);
+    expect(saved.rounds[1].matches.every(m => m._baseFour === undefined)).toBe(true);
+
+    // Verify exact server sort: Wins DESC -> Diff DESC -> Games DESC (c0Lose [1W,+3,9G] ahead of c1Win [1W,0,11G])
+    expect(saved.standings.slice(0, 2).map(r => r.playerId).sort()).toEqual(c0Win);
+    expect(saved.standings[0]).toMatchObject({ wins: 2, diff: 5, points: 13, rank: 1 });
+    expect(saved.standings.slice(2, 4).map(r => r.playerId).sort()).toEqual(c0Lose);
+    expect(saved.standings[2]).toMatchObject({ wins: 1, diff: 3, points: 9, rank: 3 });
+    expect(saved.standings.slice(4, 6).map(r => r.playerId).sort()).toEqual(c1Win);
+    expect(saved.standings[4]).toMatchObject({ wins: 1, diff: 0, points: 11, rank: 5 });
+    expect(saved.standings.slice(6, 8).map(r => r.playerId).sort()).toEqual(c1Lose);
+    expect(saved.standings[6]).toMatchObject({ wins: 0, diff: -8, points: 4, rank: 7 });
+
+    // Result modal displays Siege/Games columns, Sätze tab with Sieger-Court tag, zero overflow
+    const resModal = page.locator('#mo-tournament-result');
+    await expect(resModal).toHaveClass(/open/);
+    await expect(resModal.locator('.tr-table thead')).toContainText('Siege');
+    await expect(resModal.locator('.tr-table thead')).toContainText('Games');
+    await expect(resModal.locator('.tr-final-set-box')).toHaveCount(0);
+
+    await resModal.locator('button[role="tab"]:has-text("Sätze")').click();
+    await expect(resModal.locator('.tr-ro-round')).toHaveCount(2);
+    await expect(resModal.locator('.tr-ro-group-tag.top')).toContainText('Sieger-Court');
+    const roOverflows = await page.evaluate(() =>
+      [...document.querySelectorAll('#mo-tournament-result .tr-ro-team')].some(el => el.scrollWidth > el.clientWidth + 1)
+    );
+    expect(roOverflows).toBe(false);
+    await page.click('#mo-tournament-result .mo-close');
+
+    // Overall Americano leaderboard stays unmixed (sets excluded)
+    const overallLen = await page.evaluate(() => computeOverallTournamentLeaderboard().length);
+    expect(overallLen).toBe(0);
+
+    // Participating player sees Turnier-Ergebnis button in Buchungen (#view-my-history)
+    const isMobile = await page.locator('#bottom-nav').isVisible();
+    await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
+    await expect(page.locator('#view-my-history')).toHaveClass(/active/);
+    await expect(page.locator('#view-my-history button:has-text("Turnier-Ergebnis")')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
