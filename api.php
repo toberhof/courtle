@@ -3820,14 +3820,47 @@ function compute_tournament_standings(array $players, array $rounds): array {
         }
     }
 
+    $firstFinalRound = null;
+    foreach ($rounds as $rd) {
+        if (is_array($rd) && (($rd['stage'] ?? '') === 'final')) {
+            $firstFinalRound = $rd;
+            break;
+        }
+    }
+
+    $groupMap = [];
+    $fallbackGroup = 99;
+    if ($firstFinalRound !== null) {
+        $fMatches = is_array($firstFinalRound['matches'] ?? null) ? $firstFinalRound['matches'] : [];
+        foreach ($fMatches as $mi => $m) {
+            if (!is_array($m)) continue;
+            $rawGrp = $m['group'] ?? null;
+            $grp = (is_int($rawGrp) && $rawGrp > 0) ? $rawGrp : ($mi + 1);
+            $teamA = is_array($m['teamA'] ?? null) ? $m['teamA'] : [];
+            $teamB = is_array($m['teamB'] ?? null) ? $m['teamB'] : [];
+            foreach (array_merge($teamA, $teamB) as $pid) {
+                $groupMap[(string)$pid] = $grp;
+            }
+        }
+        $fallbackGroup = count($fMatches) + 1;
+    }
+
     $list = array_values($stats);
     foreach ($list as &$row) {
         $row['diff'] = $row['points'] - $row['pointsAgainst'];
         $row['avg'] = $row['played'] > 0 ? round($row['points'] / $row['played'], 2) : 0.0;
+        if ($firstFinalRound !== null) {
+            $row['finalGroup'] = $groupMap[$row['playerId']] ?? $fallbackGroup;
+        }
     }
     unset($row);
 
-    usort($list, function(array $a, array $b): int {
+    usort($list, function(array $a, array $b) use ($firstFinalRound): int {
+        if ($firstFinalRound !== null) {
+            $gA = $a['finalGroup'] ?? 99;
+            $gB = $b['finalGroup'] ?? 99;
+            if ($gA !== $gB) return $gA <=> $gB;
+        }
         if ($b['points'] !== $a['points']) return $b['points'] <=> $a['points'];
         if ($b['diff'] !== $a['diff']) return $b['diff'] <=> $a['diff'];
         if ($b['wins'] !== $a['wins']) return $b['wins'] <=> $a['wins'];
@@ -3837,7 +3870,7 @@ function compute_tournament_standings(array $players, array $rounds): array {
     $rank = 0;
     $prev = null;
     foreach ($list as $idx => &$row) {
-        $sig = [$row['points'], $row['diff'], $row['wins']];
+        $sig = [$firstFinalRound !== null ? ($row['finalGroup'] ?? 99) : 0, $row['points'], $row['diff'], $row['wins']];
         if ($prev !== $sig) {
             $rank = $idx + 1;
             $prev = $sig;
@@ -3942,11 +3975,22 @@ function handle_tournament_create(): void {
     }
 
     $cleanRounds = [];
+    $finalRoundIndices = [];
     $scoredMatches = 0;
     foreach ($rounds as $rIdx => $rd) {
         if (!is_array($rd) || !is_array($rd['matches'] ?? null)) {
             err('Invalid round structure.', 400);
         }
+        $stage = (($rd['stage'] ?? '') === 'final') ? 'final' : 'prelim';
+        $roundPoints = $pointsPerRound;
+        if (array_key_exists('pointsPerRound', $rd) && $rd['pointsPerRound'] !== null) {
+            $rp = filter_var($rd['pointsPerRound'], FILTER_VALIDATE_INT);
+            if ($rp === false || $rp < 4 || $rp > 99) {
+                err('Round pointsPerRound must be an integer between 4 and 99.', 400);
+            }
+            $roundPoints = $rp;
+        }
+
         $cleanMatches = [];
         foreach ($rd['matches'] as $m) {
             if (!is_array($m)) err('Invalid match structure.', 400);
@@ -3968,15 +4012,15 @@ function handle_tournament_create(): void {
             if ($rawSA !== null || $rawSB !== null) {
                 $vA = filter_var($rawSA, FILTER_VALIDATE_INT);
                 $vB = filter_var($rawSB, FILTER_VALIDATE_INT);
-                if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || ($vA + $vB) !== $pointsPerRound) {
-                    err('Match scores must be non-negative integers summing to pointsPerRound.', 400);
+                if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || ($vA + $vB) !== $roundPoints) {
+                    err('Match scores must be non-negative integers summing to round pointsPerRound.', 400);
                 }
                 $scoreA = $vA;
                 $scoreB = $vB;
                 $scoredMatches++;
             }
 
-            $cleanMatches[] = [
+            $cleanMatch = [
                 'courtIndex' => (int)($m['courtIndex'] ?? 0),
                 'courtName'  => mb_substr(trim((string)($m['courtName'] ?? '')), 0, 60) ?: ('Court ' . ((int)($m['courtIndex'] ?? 0) + 1)),
                 'teamA'      => $cA,
@@ -3984,6 +4028,12 @@ function handle_tournament_create(): void {
                 'scoreA'     => $scoreA,
                 'scoreB'     => $scoreB,
             ];
+            if ($stage === 'final') {
+                $rawGrp = $m['group'] ?? null;
+                $grpVal = filter_var($rawGrp, FILTER_VALIDATE_INT);
+                $cleanMatch['group'] = ($grpVal !== false && $grpVal >= 1 && $grpVal <= 16) ? $grpVal : (count($cleanMatches) + 1);
+            }
+            $cleanMatches[] = $cleanMatch;
         }
         $cleanBench = [];
         if (is_array($rd['bench'] ?? null)) {
@@ -3992,11 +4042,33 @@ function handle_tournament_create(): void {
                 if ($bpid !== '' && isset($seenPlayerIds[$bpid])) $cleanBench[] = $bpid;
             }
         }
-        $cleanRounds[] = [
+        $cleanRound = [
             'round'   => (int)($rd['round'] ?? ($rIdx + 1)),
             'matches' => $cleanMatches,
             'bench'   => $cleanBench,
         ];
+        if ($stage === 'final') {
+            $cleanRound['stage'] = 'final';
+            $cleanRound['pointsPerRound'] = $roundPoints;
+            $rawFR = isset($rd['finalRound']) ? filter_var($rd['finalRound'], FILTER_VALIDATE_INT) : false;
+            $rawFT = isset($rd['finalTotal']) ? filter_var($rd['finalTotal'], FILTER_VALIDATE_INT) : false;
+            if ($rawFR !== false && $rawFR >= 1) $cleanRound['finalRound'] = $rawFR;
+            if ($rawFT !== false && $rawFT >= 1) $cleanRound['finalTotal'] = $rawFT;
+            $finalRoundIndices[] = count($cleanRounds);
+        }
+        $cleanRounds[] = $cleanRound;
+    }
+
+    if (count($finalRoundIndices) > 0) {
+        $finalCount = count($finalRoundIndices);
+        foreach ($finalRoundIndices as $seq => $idx) {
+            if (!isset($cleanRounds[$idx]['finalRound'])) {
+                $cleanRounds[$idx]['finalRound'] = $seq + 1;
+            }
+            if (!isset($cleanRounds[$idx]['finalTotal'])) {
+                $cleanRounds[$idx]['finalTotal'] = $finalCount;
+            }
+        }
     }
 
     if ($scoredMatches < 1) {

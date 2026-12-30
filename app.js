@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:535
-const CLIENT_BUILD = 535;
+// built:536
+const CLIENT_BUILD = 536;
 let S = {
   players: [],
   transactions: [],
@@ -8105,13 +8105,38 @@ function computeAmericanoStandings(players, rounds) {
     });
   });
 
-  const list = [...map.values()].map(r => ({
-    ...r,
-    diff: r.points - r.pointsAgainst,
-    avg: r.played > 0 ? Math.round((r.points / r.played) * 100) / 100 : 0
-  }));
+  const firstFinalRound = (rounds || []).find(rd => rd && rd.stage === 'final') || null;
+  const hasFinals = firstFinalRound !== null;
+  const groupMap = new Map();
+  let fallbackGroup = 99;
+  if (hasFinals) {
+    const fMatches = Array.isArray(firstFinalRound.matches) ? firstFinalRound.matches : [];
+    fMatches.forEach((m, mi) => {
+      if (!m) return;
+      const grp = (Number.isInteger(m.group) && m.group > 0) ? m.group : (mi + 1);
+      [...(m.teamA || []), ...(m.teamB || [])].forEach(pid => groupMap.set(pid, grp));
+    });
+    fallbackGroup = fMatches.length + 1;
+  }
+
+  const list = [...map.values()].map(r => {
+    const base = {
+      ...r,
+      diff: r.points - r.pointsAgainst,
+      avg: r.played > 0 ? Math.round((r.points / r.played) * 100) / 100 : 0
+    };
+    if (hasFinals) {
+      base.finalGroup = groupMap.has(r.playerId) ? groupMap.get(r.playerId) : fallbackGroup;
+    }
+    return base;
+  });
 
   list.sort((a, b) => {
+    if (hasFinals) {
+      const gA = a.finalGroup ?? 99;
+      const gB = b.finalGroup ?? 99;
+      if (gA !== gB) return gA - gB;
+    }
     if (b.points !== a.points) return b.points - a.points;
     if (b.diff !== a.diff) return b.diff - a.diff;
     if (b.wins !== a.wins) return b.wins - a.wins;
@@ -8121,7 +8146,7 @@ function computeAmericanoStandings(players, rounds) {
   let rank = 0;
   let prev = '';
   return list.map((row, idx) => {
-    const sig = `${row.points}|${row.diff}|${row.wins}`;
+    const sig = `${hasFinals ? (row.finalGroup ?? 99) : 0}|${row.points}|${row.diff}|${row.wins}`;
     if (sig !== prev) { rank = idx + 1; prev = sig; }
     return { ...row, rank };
   });
@@ -8292,28 +8317,151 @@ function trStepRounds(delta) {
   renderTournamentModal();
 }
 
-function trStepCourts(delta) {
-  if (!_trState || _trState.step !== 'setup') return;
-  const maxAllowed = Math.max(1, Math.min(_trState.maxCourts, Math.floor(_trState.selectedPlayerIds.length / 4) || 1));
-  _trState.courtsCount = Math.max(1, Math.min(maxAllowed, _trState.courtsCount + delta));
-  if (!_trState.roundsCustomized) {
-    _trState.roundsCount = getRecommendedAmericanoRounds(_trState.selectedPlayerIds.length, _trState.courtsCount);
+function trGetRoundPoints(rd) {
+  return Number(rd?.pointsPerRound) || _trState?.pointsPerRound || 24;
+}
+
+function trFinalGroupLabel(groupNum) {
+  if (groupNum === 1) return t('tournament.finals_group_top4');
+  if (groupNum === 2) return t('tournament.finals_group_low4');
+  return t('tournament.finals_group_n').replace('{n}', groupNum);
+}
+
+function trFinalGroupRankRange(groupNum, totalPlayers) {
+  const from = (groupNum - 1) * 4 + 1;
+  const to = Math.min(totalPlayers, groupNum * 4);
+  return t('tournament.finals_ranks_range').replace('{from}', from).replace('{to}', to);
+}
+
+function formatTournamentMetaSummary(pointsPerRound, rounds, playerCount) {
+  const list = Array.isArray(rounds) ? rounds : [];
+  const prelimCount = list.filter(r => r && r.stage !== 'final').length;
+  const finalCount = list.filter(r => r && r.stage === 'final').length;
+  if (finalCount === 0) {
+    return t('tournament.meta_summary')
+      .replace('{points}', pointsPerRound)
+      .replace('{rounds}', list.length)
+      .replace('{players}', playerCount);
   }
+  if (finalCount === 1) {
+    return t('tournament.meta_summary_final_one')
+      .replace('{points}', pointsPerRound)
+      .replace('{rounds}', prelimCount)
+      .replace('{players}', playerCount);
+  }
+  return t('tournament.meta_summary_final_many')
+    .replace('{points}', pointsPerRound)
+    .replace('{rounds}', prelimCount)
+    .replace('{finals}', finalCount)
+    .replace('{players}', playerCount);
+}
+
+function generateFinalRounds(prelimStandings, courtsCount, courtNames, format, finalPoints, startRoundNum) {
+  const numGroups = Math.min(courtsCount, Math.floor(prelimStandings.length / 4));
+  const groups = [];
+  for (let g = 0; g < numGroups; g++) {
+    groups.push(prelimStandings.slice(g * 4, g * 4 + 4).map(r => r.playerId));
+  }
+  const bench = prelimStandings.slice(numGroups * 4).map(r => r.playerId);
+  const templates = format === 'single'
+    ? [ [[0, 3], [1, 2]] ]
+    : [ [[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]] ];
+
+  return templates.map((pairings, i) => ({
+    round: startRoundNum + i,
+    stage: 'final',
+    finalRound: i + 1,
+    finalTotal: templates.length,
+    pointsPerRound: finalPoints,
+    matches: groups.map((gIds, g) => ({
+      courtIndex: g,
+      courtName: courtNames[g] || `Court ${g + 1}`,
+      group: g + 1,
+      teamA: [gIds[pairings[0][0]], gIds[pairings[0][1]]],
+      teamB: [gIds[pairings[1][0]], gIds[pairings[1][1]]],
+      scoreA: null,
+      scoreB: null,
+    })),
+    bench: [...bench],
+  }));
+}
+
+function trOpenFinalsSetup() {
+  if (!_trState || _trState.players.length < 8 || _trState.courtsCount < 2) return;
+  if ((_trState.rounds || []).some(r => r && r.stage === 'final')) return;
+  _trState.finalsConfig = { format: 'mini3', pointsPerRound: 16 };
+  _trState.step = 'finals-setup';
   renderTournamentModal();
 }
 
-function trTogglePlayer(pid) {
-  if (!_trState || _trState.step !== 'setup') return;
-  const set = new Set(_trState.selectedPlayerIds);
-  if (set.has(pid)) set.delete(pid);
-  else set.add(pid);
-  _trState.selectedPlayerIds = _trState.availablePlayerIds.filter(id => set.has(id));
-  const maxAllowed = Math.max(1, Math.min(_trState.maxCourts, Math.floor(_trState.selectedPlayerIds.length / 4) || 1));
-  _trState.courtsCount = Math.max(1, Math.min(maxAllowed, Math.floor(_trState.selectedPlayerIds.length / 4) || 1));
-  if (!_trState.roundsCustomized && _trState.selectedPlayerIds.length >= 4) {
-    _trState.roundsCount = getRecommendedAmericanoRounds(_trState.selectedPlayerIds.length, _trState.courtsCount);
-  }
+function trSetFinalsFormat(fmt) {
+  if (!_trState || _trState.step !== 'finals-setup') return;
+  const nextFmt = fmt === 'single' ? 'single' : 'mini3';
+  const defaultPts = nextFmt === 'single' ? (_trState.pointsPerRound || 24) : 16;
+  _trState.finalsConfig = { format: nextFmt, pointsPerRound: defaultPts };
   renderTournamentModal();
+}
+
+function trSetFinalsPoints(val) {
+  if (!_trState || _trState.step !== 'finals-setup') return;
+  const cur = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
+  const n = Math.max(4, Math.min(99, parseInt(val, 10) || (cur.format === 'single' ? (_trState.pointsPerRound || 24) : 16)));
+  _trState.finalsConfig = { ...cur, pointsPerRound: n };
+  renderTournamentModal();
+}
+
+function trStepFinalsPoints(delta) {
+  if (!_trState || _trState.step !== 'finals-setup') return;
+  const curPts = _trState.finalsConfig?.pointsPerRound || 16;
+  trSetFinalsPoints(curPts + delta);
+}
+
+function trCancelFinalsSetup() {
+  if (!_trState) return;
+  _trState.step = 'summary';
+  renderTournamentModal();
+}
+
+function trStartFinals() {
+  if (!_trState || _trState.step !== 'finals-setup') return;
+  const prelimRounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
+  const prelimStandings = computeAmericanoStandings(_trState.players, prelimRounds);
+  const cfg = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
+  const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
+  const finalRounds = generateFinalRounds(
+    prelimStandings,
+    _trState.courtsCount,
+    courtNames,
+    cfg.format,
+    cfg.pointsPerRound,
+    prelimRounds.length + 1
+  );
+  _trState.rounds = [...prelimRounds, ...finalRounds];
+  _trState.currentRound = prelimRounds.length;
+  _trState.step = 'play';
+  _trState.playTab = 'rounds';
+  delete _trState.finalsConfig;
+  saveLocalTournamentDraft(_trState);
+  renderTournamentModal();
+  renderSessions();
+  if (isAdmin && document.getElementById('view-admin-plan')?.classList.contains('active')) renderAdminPlan();
+}
+
+function trRemoveFinals() {
+  if (!_trState) return;
+  const finalRounds = (_trState.rounds || []).filter(r => r && r.stage === 'final');
+  if (!finalRounds.length) return;
+  const anyFinalScored = finalRounds.some(rd =>
+    (rd.matches || []).some(m => m.scoreA !== null && m.scoreB !== null)
+  );
+  if (anyFinalScored) return;
+  _trState.rounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
+  _trState.currentRound = Math.max(0, _trState.rounds.length - 1);
+  _trState.step = 'summary';
+  saveLocalTournamentDraft(_trState);
+  renderTournamentModal();
+  renderSessions();
+  if (isAdmin && document.getElementById('view-admin-plan')?.classList.contains('active')) renderAdminPlan();
 }
 
 function trStartTournament() {
@@ -8395,7 +8543,7 @@ function trApplyMatchScore(roundIdx, matchIdx, side, rawVal) {
   if (!_trState || !_trState.rounds[roundIdx]) return;
   const m = _trState.rounds[roundIdx].matches[matchIdx];
   if (!m) return;
-  const maxPts = _trState.pointsPerRound;
+  const maxPts = trGetRoundPoints(_trState.rounds[roundIdx]);
   if (rawVal === '' || rawVal === null || rawVal === undefined) {
     m.scoreA = null;
     m.scoreB = null;
@@ -8419,7 +8567,7 @@ function trStepScore(roundIdx, matchIdx, side, delta) {
   if (!_trState || !_trState.rounds[roundIdx]) return;
   const m = _trState.rounds[roundIdx].matches[matchIdx];
   if (!m) return;
-  const maxPts = _trState.pointsPerRound;
+  const maxPts = trGetRoundPoints(_trState.rounds[roundIdx]);
   const cur = side === 'A' ? m.scoreA : m.scoreB;
   const base = (cur === null || cur === undefined) ? Math.floor(maxPts / 2) : cur;
   trApplyMatchScore(roundIdx, matchIdx, side, Math.max(0, Math.min(maxPts, base + delta)));
@@ -8433,7 +8581,7 @@ function trOpenScorePicker(roundIdx, matchIdx, side) {
   if (!_trState || !_trState.rounds[roundIdx]) return;
   const m = _trState.rounds[roundIdx].matches[matchIdx];
   if (!m) return;
-  const maxPts = _trState.pointsPerRound;
+  const maxPts = trGetRoundPoints(_trState.rounds[roundIdx]);
   const nameMap = new Map((_trState.players || []).map(p => [p.id, p.name]));
   const teamIds = side === 'A' ? (m.teamA || []) : (m.teamB || []);
   const teamNames = teamIds.map(id => nameMap.get(id) || '?').join(' & ');
@@ -8595,11 +8743,25 @@ function renderTournamentPodiumHtml(standings) {
 function renderTournamentStandingsTableHtml(standings, captionText) {
   const list = standings || [];
   const hasUnevenGames = list.length > 1 && new Set(list.map(r => r.played)).size > 1;
+  const hasGroups = list.some(r => r.finalGroup !== undefined && r.finalGroup !== null);
+  const colCount = hasUnevenGames ? 7 : 6;
+  const fullGroupCount = Math.floor(list.length / 4);
+  let lastGroup = null;
   const rows = list.map(r => {
+    let divider = '';
+    if (hasGroups && r.finalGroup !== lastGroup) {
+      lastGroup = r.finalGroup;
+      const rangeStr = trFinalGroupRankRange(r.finalGroup, list.length);
+      const grpLabel = r.finalGroup <= fullGroupCount
+        ? `${trFinalGroupLabel(r.finalGroup)} · ${rangeStr}`
+        : rangeStr;
+      const grpCls = r.finalGroup === 1 ? ' top' : (r.finalGroup === 2 ? ' low' : '');
+      divider = `<tr class="tr-group-divider${grpCls}"><td colspan="${colCount}">${esc(grpLabel)}</td></tr>`;
+    }
     const isMe = guestId && baseId(r.playerId) === guestId && !r.isGuest;
     const diffStr = r.diff > 0 ? `+${r.diff}` : `${r.diff}`;
     const rankDisplay = r.rank === 1 ? '🥇' : (r.rank === 2 ? '🥈' : (r.rank === 3 ? '🥉' : `${r.rank}`));
-    return `<tr class="${isMe ? 'tr-row-me' : ''}">
+    return `${divider}<tr class="tr-standing-row${isMe ? ' tr-row-me' : ''}">
       <td class="tr-rank-cell">${rankDisplay}</td>
       <td class="tr-col-name" title="${esc(r.name)}">${esc(r.name)}</td>
       <td class="tr-pts-strong">${r.points}</td>
@@ -8636,17 +8798,31 @@ function renderTournamentReadOnlyRoundsHtml(rounds, players) {
     const isMe = guestId && baseId(id) === guestId && !String(id).includes('|');
     return isMe ? `<span class="tr-ro-me">${label}</span>` : label;
   }).join(' & ');
-  return `<div class="tr-summary-rounds">${(rounds || []).map(rd => `
-    <div class="tr-ro-round">
+  return `<div class="tr-summary-rounds">${(rounds || []).map(rd => {
+    const isFinal = rd && rd.stage === 'final';
+    const roundTitle = isFinal
+      ? ((rd.finalTotal || 1) > 1
+          ? t('tournament.final_round_of').replace('{current}', rd.finalRound || 1).replace('{total}', rd.finalTotal)
+          : t('tournament.final_round_single'))
+      : t('tournament.round_label').replace('{n}', rd.round);
+    const ptsPill = isFinal
+      ? `<span class="badge bg-neu tr-ro-pts-pill">${trGetRoundPoints(rd)} ${esc(t('tournament.col_points'))}</span>`
+      : '';
+    return `<div class="tr-ro-round${isFinal ? ' final' : ''}">
       <div class="tr-ro-round-head">
-        <span class="court-mixer-title">${esc(t('tournament.round_label').replace('{n}', rd.round))}</span>
+        <span class="court-mixer-title">${esc(roundTitle)}</span>
+        ${ptsPill}
       </div>
-      ${(rd.matches || []).map(m => {
+      ${(rd.matches || []).map((m, mi) => {
         const scored = m.scoreA !== null && m.scoreA !== undefined && m.scoreB !== null && m.scoreB !== undefined;
         const clsA = scored ? (m.scoreA > m.scoreB ? ' win' : (m.scoreA < m.scoreB ? ' lose' : ' draw')) : '';
         const clsB = scored ? (m.scoreB > m.scoreA ? ' win' : (m.scoreB < m.scoreA ? ' lose' : ' draw')) : '';
+        const grpNum = isFinal ? (m.group || (mi + 1)) : 0;
+        const grpTag = isFinal
+          ? `<span class="tr-ro-group-tag${grpNum === 1 ? ' top' : (grpNum === 2 ? ' low' : '')}">${esc(trFinalGroupLabel(grpNum))}</span>`
+          : '';
         return `<div class="tr-ro-match">
-          <div class="tr-ro-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}</div>
+          <div class="tr-ro-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}${grpTag}</div>
           <div class="tr-ro-team${clsA}">
             <span class="tr-ro-names">${fmtTeam(m.teamA)}</span>
             <span class="tr-ro-score">${scored ? m.scoreA : '–'}</span>
@@ -8658,8 +8834,8 @@ function renderTournamentReadOnlyRoundsHtml(rounds, players) {
         </div>`;
       }).join('')}
       ${(rd.bench || []).length > 0 ? `<div class="tr-ro-bench">${esc(t('teams.bench'))}: ${(rd.bench || []).map(id => esc(nameMap.get(id) || '?')).join(', ')}</div>` : ''}
-    </div>
-  `).join('')}</div>`;
+    </div>`;
+  }).join('')}</div>`;
 }
 
 function renderTournamentModal() {
@@ -8682,9 +8858,16 @@ function renderTournamentModal() {
     else if (cycleLen > 0 && _trState.roundsCount > cycleLen) hintText = t('tournament.multi_cycle_hint');
 
     const presets = [16, 21, 24, 32];
-    const maxCourtsAllowed = Math.max(1, Math.min(_trState.maxCourts, Math.floor(selCount / 4) || 1));
+    const rosterKey = _trState.courtsCount === 1 ? 'tournament.setup_roster_one' : 'tournament.setup_roster_many';
+    const rosterText = t(rosterKey).replace('{players}', selCount).replace('{courts}', _trState.courtsCount);
 
     bodyEl.innerHTML = `
+      <div id="tr-setup-roster" class="tr-setup-roster">
+        <span class="tr-roster-item"><i data-lucide="users"></i><span>${esc(rosterText.split(' · ')[0] || `${selCount}`)}</span></span>
+        <span class="tr-roster-sep" aria-hidden="true">·</span>
+        <span class="tr-roster-item"><i data-lucide="map-pin"></i><span>${esc(rosterText.split(' · ')[1] || `${_trState.courtsCount}`)}</span></span>
+      </div>
+
       <div class="tr-setup-section">
         <div class="tr-setup-row">
           <div>
@@ -8711,31 +8894,6 @@ function renderTournamentModal() {
             <button type="button" class="ios-stepper-btn" onclick="trStepRounds(1)" aria-label="+1"><i data-lucide="plus"></i></button>
           </div>
         </div>
-        <div class="tr-setup-row">
-          <div class="tr-setup-label">${esc(t('tournament.courts_label'))}</div>
-          <div class="ios-stepper">
-            <button type="button" class="ios-stepper-btn" onclick="trStepCourts(-1)" aria-label="-1" ${_trState.courtsCount <= 1 ? 'disabled' : ''}><i data-lucide="minus"></i></button>
-            <input type="number" id="tr-courts-input" class="ios-stepper-val" min="1" max="${maxCourtsAllowed}" value="${_trState.courtsCount}" readonly>
-            <button type="button" class="ios-stepper-btn" onclick="trStepCourts(1)" aria-label="+1" ${_trState.courtsCount >= maxCourtsAllowed ? 'disabled' : ''}><i data-lucide="plus"></i></button>
-          </div>
-        </div>
-      </div>
-
-      <div class="tr-setup-section">
-        <div class="tr-setup-row">
-          <div class="tr-setup-label">${esc(t('tournament.players_label'))}</div>
-          <span class="badge bg-neu">${esc(t('tournament.players_selected').replace('{count}', selCount))}</span>
-        </div>
-        <div class="tr-player-grid">
-          ${_trState.availablePlayerIds.map(pid => {
-            const checked = _trState.selectedPlayerIds.includes(pid);
-            const label = tournamentPlayerDisplayName(pid, _trState.availablePlayerIds);
-            return `<button type="button" class="tr-player-toggle${checked ? ' checked' : ''}" onclick="trTogglePlayer('${esc(pid)}')" aria-pressed="${checked ? 'true' : 'false'}">
-              <span class="tr-check">${checked ? '<i data-lucide="check" style="width:12px;height:12px"></i>' : ''}</span>
-              <span class="tr-pname">${esc(label)}</span>
-            </button>`;
-          }).join('')}
-        </div>
       </div>
 
       <div class="tr-info-hint">
@@ -8754,14 +8912,99 @@ function renderTournamentModal() {
     return;
   }
 
+  if (_trState.step === 'finals-setup') {
+    if (titleEl) titleEl.textContent = t('tournament.finals_title');
+    if (subEl) { subEl.style.display = ''; subEl.textContent = t('tournament.finals_subtitle'); }
+    const cfg = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
+    const prelimRounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
+    const prelimStandings = computeAmericanoStandings(_trState.players, prelimRounds);
+    const numGroups = Math.min(_trState.courtsCount, Math.floor(prelimStandings.length / 4));
+    const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
+    const presets = [16, 21, 24, 32];
+
+    const groupsHtml = Array.from({ length: numGroups }, (_, g) => {
+      const grpPlayers = prelimStandings.slice(g * 4, g * 4 + 4);
+      const grpCls = g === 0 ? ' top' : (g === 1 ? ' low' : '');
+      const grpTitle = trFinalGroupLabel(g + 1);
+      const rangeStr = trFinalGroupRankRange(g + 1, prelimStandings.length);
+      return `<div class="tr-finals-group-card${grpCls}">
+        <div class="tr-finals-group-head">
+          <span class="tr-finals-group-title">${esc(grpTitle)} · ${esc(rangeStr)}</span>
+          <span class="tr-finals-group-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(courtNames[g] || `Court ${g + 1}`)}</span>
+        </div>
+        <div class="tr-finals-group-list">
+          ${grpPlayers.map((p, idx) => `<div class="tr-finals-group-player">
+            <span class="tr-fg-rank">${g * 4 + idx + 1}.</span>
+            <span class="tr-fg-name">${esc(p.name)}</span>
+            <span class="tr-fg-pts">${p.points} ${esc(t('tournament.col_points'))}</span>
+          </div>`).join('')}
+        </div>
+      </div>`;
+    }).join('');
+
+    bodyEl.innerHTML = `
+      <div class="tr-setup-section">
+        <div class="tr-setup-label">${esc(t('tournament.finals_format_label'))}</div>
+        <div class="tr-format-grid">
+          <button type="button" id="tr-finals-fmt-mini3" class="tr-format-opt${cfg.format === 'mini3' ? ' active' : ''}" onclick="trSetFinalsFormat('mini3')" aria-pressed="${cfg.format === 'mini3' ? 'true' : 'false'}">
+            <span class="tr-format-title">${esc(t('tournament.finals_format_mini3'))}</span>
+            <span class="tr-format-desc">${esc(t('tournament.finals_format_mini3_desc'))}</span>
+          </button>
+          <button type="button" id="tr-finals-fmt-single" class="tr-format-opt${cfg.format === 'single' ? ' active' : ''}" onclick="trSetFinalsFormat('single')" aria-pressed="${cfg.format === 'single' ? 'true' : 'false'}">
+            <span class="tr-format-title">${esc(t('tournament.finals_format_single'))}</span>
+            <span class="tr-format-desc">${esc(t('tournament.finals_format_single_desc'))}</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="tr-setup-section">
+        <div class="tr-setup-row">
+          <div class="tr-setup-label">${esc(t('tournament.finals_points_label'))}</div>
+          <div class="ios-stepper">
+            <button type="button" class="ios-stepper-btn" onclick="trStepFinalsPoints(-1)" aria-label="-1"><i data-lucide="minus"></i></button>
+            <input type="number" id="tr-finals-points-input" class="ios-stepper-val" min="4" max="99" value="${cfg.pointsPerRound}" onchange="trSetFinalsPoints(this.value)">
+            <button type="button" class="ios-stepper-btn" onclick="trStepFinalsPoints(1)" aria-label="+1"><i data-lucide="plus"></i></button>
+          </div>
+        </div>
+        <div class="tr-preset-pills">
+          ${presets.map(p => `<button type="button" class="tr-preset-pill${cfg.pointsPerRound === p ? ' active' : ''}" onclick="trSetFinalsPoints(${p})">${p}</button>`).join('')}
+        </div>
+      </div>
+
+      <div class="tr-setup-section">
+        <div class="tr-setup-label">${esc(t('tournament.finals_groups_label'))}</div>
+        <div class="tr-finals-groups">${groupsHtml}</div>
+      </div>
+    `;
+
+    footEl.innerHTML = `
+      <button type="button" class="btn btn-sec" onclick="trCancelFinalsSetup()">${esc(t('tournament.prev_round'))}</button>
+      <button type="button" class="btn btn-pri" id="tr-start-finals-btn" onclick="trStartFinals()">
+        <i data-lucide="trophy"></i> ${esc(t('tournament.finals_start_btn'))}
+      </button>
+    `;
+    lucide.createIcons();
+    return;
+  }
+
   if (_trState.step === 'play') {
     const prog = getTournamentDraftProgress(_trState);
+    const activeRd = _trState.rounds[_trState.currentRound];
+    const isActiveFinal = activeRd && activeRd.stage === 'final';
     if (subEl) subEl.style.display = 'none';
-    const metaPill = `<span class="badge bg-neu tr-play-meta-pill">${_trState.pointsPerRound} ${esc(t('tournament.col_points'))} · ${esc(t('tournament.scored_progress').replace('{done}', prog.done).replace('{total}', prog.total))}</span>`;
+    const metaPts = (_trState.playTab === 'rounds' && activeRd) ? trGetRoundPoints(activeRd) : _trState.pointsPerRound;
+    const metaPill = `<span class="badge bg-neu tr-play-meta-pill">${metaPts} ${esc(t('tournament.col_points'))} · ${esc(t('tournament.scored_progress').replace('{done}', prog.done).replace('{total}', prog.total))}</span>`;
     if (titleEl) {
-      const headingText = _trState.playTab === 'standings'
-        ? t('tournament.tab_standings')
-        : t('tournament.round_of').replace('{current}', _trState.currentRound + 1).replace('{total}', _trState.rounds.length);
+      let headingText;
+      if (_trState.playTab === 'standings') {
+        headingText = t('tournament.tab_standings');
+      } else if (isActiveFinal) {
+        headingText = (activeRd.finalTotal || 1) > 1
+          ? t('tournament.final_round_of').replace('{current}', activeRd.finalRound || 1).replace('{total}', activeRd.finalTotal)
+          : t('tournament.final_round_single');
+      } else {
+        headingText = t('tournament.round_of').replace('{current}', _trState.currentRound + 1).replace('{total}', _trState.rounds.length);
+      }
       titleEl.innerHTML = `<span class="tr-play-head-wrap"><span>${esc(headingText)}</span>${metaPill}</span>`;
     }
 
@@ -8780,8 +9023,11 @@ function renderTournamentModal() {
       const standings = computeAmericanoStandings(_trState.players, _trState.rounds);
       bodyEl.innerHTML = tabsHtml + renderTournamentStandingsTableHtml(standings, t('tournament.tab_standings'));
     } else {
-      const rd = _trState.rounds[_trState.currentRound];
+      const rd = activeRd;
       const nameMap = new Map(_trState.players.map(p => [p.id, p.name]));
+      const finalRoundsList = (_trState.rounds || []).filter(r => r && r.stage === 'final');
+      const finalDone = finalRoundsList.reduce((acc, r) =>
+        acc + (r.matches || []).filter(m => m.scoreA !== null && m.scoreB !== null).length, 0);
 
       const roundBarHtml = `<div class="tr-round-bar">
         <button type="button" id="tr-prev-round-btn" class="tr-nav-arrow" onclick="trGoRound(${_trState.currentRound - 1})" ${_trState.currentRound <= 0 ? 'disabled' : ''} aria-label="${esc(t('tournament.prev_round'))}">
@@ -8790,8 +9036,15 @@ function renderTournamentModal() {
         <div class="tr-round-strip compact" role="tablist">
           ${_trState.rounds.map((r, i) => {
             const allDone = (r.matches || []).length > 0 && r.matches.every(m => m.scoreA !== null && m.scoreB !== null);
-            return `<button type="button" class="tr-round-pill compact${i === _trState.currentRound ? ' active' : ''}${allDone ? ' done' : ''}" onclick="trGoRound(${i})" aria-label="${esc(t('tournament.round_label').replace('{n}', r.round))}">
-              <span>${r.round}</span>${allDone ? '<i data-lucide="check" style="width:10px;height:10px"></i>' : ''}
+            const rIsFinal = r && r.stage === 'final';
+            const pillText = rIsFinal ? ((r.finalTotal || 1) > 1 ? `F${r.finalRound || 1}` : 'F') : `${r.round}`;
+            const pillAria = rIsFinal
+              ? ((r.finalTotal || 1) > 1
+                  ? t('tournament.final_round_of').replace('{current}', r.finalRound || 1).replace('{total}', r.finalTotal)
+                  : t('tournament.final_round_single'))
+              : t('tournament.round_label').replace('{n}', r.round);
+            return `<button type="button" class="tr-round-pill compact${rIsFinal ? ' final' : ''}${i === _trState.currentRound ? ' active' : ''}${allDone ? ' done' : ''}" onclick="trGoRound(${i})" aria-label="${esc(pillAria)}">
+              <span>${pillText}</span>${allDone ? '<i data-lucide="check" style="width:10px;height:10px"></i>' : ''}
             </button>`;
           }).join('')}
         </div>
@@ -8815,8 +9068,11 @@ function renderTournamentModal() {
         const scored = m.scoreA !== null && m.scoreB !== null;
         const winA = scored && m.scoreA > m.scoreB;
         const winB = scored && m.scoreB > m.scoreA;
+        const grpNum = isActiveFinal ? (m.group || (mi + 1)) : 0;
+        const pillCls = isActiveFinal ? (grpNum === 1 ? ' final-top' : (grpNum === 2 ? ' final-low' : '')) : '';
+        const pillText = isActiveFinal ? `${m.courtName} · ${trFinalGroupLabel(grpNum)}` : m.courtName;
         return `<div class="tr-court-card${scored ? ' scored' : ''}">
-          <div class="tr-court-pill">${esc(m.courtName)}</div>
+          <div class="tr-court-pill${pillCls}">${esc(pillText)}</div>
           <div class="tr-court-grid">
             <div class="tr-court-side left">
               ${courtPlayer(m.teamA?.[0])}
@@ -8842,16 +9098,20 @@ function renderTournamentModal() {
         </div>`;
       };
 
-      const reshuffleHtml = prog.done === 0
-        ? `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-reshuffle-btn" onclick="trReshuffleSchedule()"><i data-lucide="shuffle"></i> ${esc(t('tournament.reshuffle_btn'))}</button></div>`
-        : '';
+      let actionBarHtml = '';
+      if (prog.done === 0) {
+        actionBarHtml = `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-reshuffle-btn" onclick="trReshuffleSchedule()"><i data-lucide="shuffle"></i> ${esc(t('tournament.reshuffle_btn'))}</button></div>`;
+      } else if (isActiveFinal && finalDone === 0) {
+        actionBarHtml = `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-remove-finals-btn" onclick="trRemoveFinals()"><i data-lucide="x"></i> ${esc(t('tournament.finals_remove_btn'))}</button></div>`;
+      }
 
       const benchHtml = (rd?.bench || []).length > 0 ? `<div class="court-mixer-bench">
         <div class="court-mixer-bench-title"><i data-lucide="clock" style="width:12px;height:12px"></i> ${esc(t('teams.bench'))} (${rd.bench.length})</div>
         <div class="court-mixer-bench-list">${rd.bench.map(playerChip).join('')}</div>
       </div>` : '';
 
-      bodyEl.innerHTML = tabsHtml + roundBarHtml + matchesHtml + reshuffleHtml + benchHtml;
+      bodyEl.innerHTML = tabsHtml + roundBarHtml + matchesHtml + actionBarHtml + benchHtml;
+      bodyEl.querySelector('.tr-round-pill.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     }
 
     const isLastRound = _trState.currentRound >= (_trState.rounds.length - 1);
@@ -8873,10 +9133,22 @@ function renderTournamentModal() {
 
   // Summary step
   if (titleEl) titleEl.textContent = t('tournament.summary_title');
-  if (subEl) { subEl.style.display = ''; subEl.textContent = `${_trState.sessionName || fmtD(_trState.sessionDate)} · ${t('tournament.meta_summary').replace('{points}', _trState.pointsPerRound).replace('{rounds}', _trState.rounds.length).replace('{players}', _trState.players.length)}`; }
+  if (subEl) { subEl.style.display = ''; subEl.textContent = `${_trState.sessionName || fmtD(_trState.sessionDate)} · ${formatTournamentMetaSummary(_trState.pointsPerRound, _trState.rounds, _trState.players.length)}`; }
   const standings = computeAmericanoStandings(_trState.players, _trState.rounds);
   const prog = getTournamentDraftProgress(_trState);
   const summaryTab = _trState.summaryTab === 'rounds' ? 'rounds' : 'standings';
+  const hasFinals = (_trState.rounds || []).some(r => r && r.stage === 'final');
+  const canAddFinals = !hasFinals && _trState.players.length >= 8 && _trState.courtsCount >= 2 && prog.done >= 1;
+
+  const finalsPromoHtml = canAddFinals ? `<div class="tr-finals-promo">
+    <div class="tr-finals-promo-text">
+      <div class="tr-finals-promo-title"><i data-lucide="trophy" style="width:14px;height:14px"></i> ${esc(t('tournament.finals_promo_title'))}</div>
+      <div class="tr-finals-promo-desc">${esc(t('tournament.finals_promo_desc'))}</div>
+    </div>
+    <button type="button" class="btn btn-ok btn-sm" id="tr-add-finals-btn" onclick="trOpenFinalsSetup()">
+      <i data-lucide="plus"></i> ${esc(t('tournament.add_finals_btn'))}
+    </button>
+  </div>` : '';
 
   const summaryTabsHtml = `<div class="tr-sticky-tabs">
     <div class="seg-tabs seg-tabs-full" role="tablist">
@@ -8894,6 +9166,7 @@ function renderTournamentModal() {
       <i data-lucide="info" style="width:16px;height:16px;color:var(--gld);flex-shrink:0;margin-top:1px"></i>
       <span>${esc(t('tournament.local_notice'))}</span>
     </div>
+    ${finalsPromoHtml}
     ${summaryTabsHtml}
     ${summaryTab === 'rounds'
       ? renderTournamentReadOnlyRoundsHtml(_trState.rounds, _trState.players)
@@ -8962,7 +9235,7 @@ function renderTournamentResultModal() {
   const metaHtml = `<div class="tr-res-meta">
     <div class="tr-res-meta-row">
       <span class="badge bg-neu"><i data-lucide="calendar" style="width:11px;height:11px"></i> ${esc(fmtD(tr.sessionDate))}</span>
-      <span class="badge bg-neu">${esc(t('tournament.meta_summary').replace('{points}', tr.pointsPerRound).replace('{rounds}', tr.roundsCount).replace('{players}', (tr.players || []).length))}</span>
+      <span class="badge bg-neu">${esc(formatTournamentMetaSummary(tr.pointsPerRound, tr.rounds, (tr.players || []).length))}</span>
     </div>
     ${tr.createdByName ? `<div class="tr-res-meta-by">${esc(t('tournament.saved_by').replace('{name}', tr.createdByName))}</div>` : ''}
   </div>`;
@@ -9152,7 +9425,7 @@ function renderTournaments() {
           <div style="font-weight:700;font-size:var(--text-base)">${esc(tr.sessionName || fmtD(tr.sessionDate))}</div>
           <div class="tr-archive-meta">
             <span class="badge bg-neu">${esc(fmtD(tr.sessionDate))}</span>
-            <span class="badge bg-neu">${esc(t('tournament.meta_summary').replace('{points}', tr.pointsPerRound).replace('{rounds}', tr.roundsCount).replace('{players}', (tr.players || []).length))}</span>
+            <span class="badge bg-neu">${esc(formatTournamentMetaSummary(tr.pointsPerRound, tr.rounds, (tr.players || []).length))}</span>
           </div>
         </div>
         ${isAdmin ? `<button type="button" class="fin-act-btn btn-dan" onclick="confirmDeleteTournament('${esc(tr.id)}')" title="${esc(t('misc.delete'))}" aria-label="${esc(t('misc.delete'))}"><i data-lucide="trash-2"></i></button>` : ''}
