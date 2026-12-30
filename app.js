@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:528
-const CLIENT_BUILD = 528;
+// built:533
+const CLIENT_BUILD = 533;
 let S = {
   players: [],
   transactions: [],
