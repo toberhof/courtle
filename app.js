@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:533
-const CLIENT_BUILD = 533;
+// built:534
+const CLIENT_BUILD = 534;
 let S = {
   players: [],
   transactions: [],
@@ -1118,10 +1118,8 @@ function syncGuestIdentity() {
   // Menü-Elemente abgreifen
   const navMyHist = document.getElementById('nav-my-history');
   const navMyTx = document.getElementById('nav-my-transactions');
-  const navTour = document.getElementById('nav-tournaments');
   const bnavMyHist = document.getElementById('bnav-my-history');
   const bnavMyTx = document.getElementById('bnav-my-transactions');
-  const bnavTour = document.getElementById('bnav-tournaments');
   const bnavAdmin = document.getElementById('bnav-admin-dd');
   const bnavProfile = document.getElementById('bnav-profile');
   const profileDD = document.getElementById('profile-nav-dd');
@@ -1173,10 +1171,8 @@ function syncGuestIdentity() {
       // Menüpunkte EINBLENDEN
       if (navMyHist) navMyHist.style.display = '';
       if (navMyTx) navMyTx.style.display = '';
-      if (navTour) navTour.style.display = '';
       if (bnavMyHist) bnavMyHist.classList.remove('hidden');
       if (bnavMyTx) bnavMyTx.classList.remove('hidden');
-      if (bnavTour) bnavTour.classList.remove('hidden');
       if (bnavAdmin) bnavAdmin.classList.toggle('hidden', !isAdmin);
 
       // Swipe aktivieren (nur beim ersten Mal, nicht bei jedem Re-Render)
@@ -1222,10 +1218,8 @@ function syncGuestIdentity() {
   // NEU: Menüpunkte beim Logout explizit AUSBLENDEN
   if (navMyHist) navMyHist.style.display = 'none';
   if (navMyTx) navMyTx.style.display = 'none';
-  if (navTour) navTour.style.display = 'none';
   if (bnavMyHist) bnavMyHist.classList.add('hidden');
   if (bnavMyTx) bnavMyTx.classList.add('hidden');
-  if (bnavTour) bnavTour.classList.add('hidden');
   if (bnavAdmin) bnavAdmin.classList.add('hidden');
   lucide.createIcons();
 
@@ -1446,9 +1440,9 @@ function buildSessionCard(dateOrSess, isNextSession = false) {
       tournamentStartBtn = `<button class="btn btn-sec btn-sm" onclick="openTournamentModal('${sessId}')"><i data-lucide="trophy"></i> ${t('tournament.start_btn')}</button>`;
     }
   }
-  const savedForSess = getTournamentsForSession(sessId);
+  const savedForSess = isAdmin ? getTournamentsForSession(sessId) : getMyTournamentsForSession(sessId);
   const tournamentResultBtn = savedForSess.length > 0 && (!privacy)
-    ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}')"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${savedForSess.length > 1 ? ` (${savedForSess.length})` : ''}</button>`
+    ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}', ${isAdmin ? 'false' : 'true'})"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${savedForSess.length > 1 ? ` (${savedForSess.length})` : ''}</button>`
     : '';
   const toolsHtml = [teamBtn, tournamentStartBtn, tournamentResultBtn].filter(Boolean).join('');
 
@@ -5346,6 +5340,7 @@ function sessionCard(entry) {
   }
 
   const wlOnly = onWl && !selfIn;
+  const mySessTournaments = getMyTournamentsForSession(sessId);
   return `<div class="bk${sess.charged ? ' charged' : ''}">
     <div class="bk-head-ticket">
       <div class="bk-cal-col">
@@ -5364,7 +5359,7 @@ function sessionCard(entry) {
         <div class="bk-head-actions">
           ${statusBadge}
           ${guestCount ? `<span class="badge bg-sec">${guestCount} ${t('misc.guest')}${guestCount > 1 ? (getLocale() === 'de' ? 'e' : '') : ''}</span>` : ''}
-          ${getTournamentsForSession(sessId).length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}')"><i data-lucide="trophy"></i> ${t('tournament.result_short')}</button>` : ''}
+          ${mySessTournaments.length > 0 ? `<button class="btn btn-gld btn-sm" onclick="openSessionTournaments('${sessId}', true)"><i data-lucide="trophy"></i> ${t('tournament.view_result_btn')}${mySessTournaments.length > 1 ? ` (${mySessTournaments.length})` : ''}</button>` : ''}
           ${!isPast ? `<button class="btn btn-sec btn-sm" onclick="downloadSessionCalendar('${sessId}')"><i data-lucide="calendar-plus"></i> ${t('session.add_to_calendar')}</button>` : ''}
           ${!sess.charged && isWithinCancelWindow(sess) ? `<button class="btn btn-dan btn-sm" onclick="openLeaveConfirm('${sessId}')"><i data-lucide="log-out"></i> ${t('session.leave')}</button>` : ''}
         </div>
@@ -8150,6 +8145,17 @@ function getTournamentsForSession(sessId) {
   return S.tournaments.filter(tr => tr.sessionId === sessId);
 }
 
+function isPlayerInTournament(tr, pid) {
+  if (!tr || !pid) return false;
+  return (tr.players || []).some(p => baseId(p.id) === pid)
+    || (tr.standings || []).some(r => baseId(r.playerId) === pid);
+}
+
+function getMyTournamentsForSession(sessId) {
+  if (!guestId) return [];
+  return getTournamentsForSession(sessId).filter(tr => isPlayerInTournament(tr, guestId));
+}
+
 function getLocalTournamentDraft(sessId) {
   if (!sessId) return null;
   try {
@@ -8901,8 +8907,8 @@ function renderTournamentModal() {
   lucide.createIcons();
 }
 
-function openSessionTournaments(sessId) {
-  const list = getTournamentsForSession(sessId);
+function openSessionTournaments(sessId, onlyMine = false) {
+  const list = (onlyMine || !isAdmin) ? getMyTournamentsForSession(sessId) : getTournamentsForSession(sessId);
   if (!list.length) return;
   _trResultCtx = { list, index: 0, tab: 'standings' };
   renderTournamentResultModal();
@@ -8968,7 +8974,6 @@ function renderTournamentResultModal() {
   footEl.innerHTML = `<div class="tr-mo-foot-split">
     ${isAdmin ? `<button type="button" class="btn btn-dan btn-sm" id="tr-res-delete-btn" onclick="confirmDeleteTournament('${esc(tr.id)}')"><i data-lucide="trash-2"></i> ${esc(t('misc.delete'))}</button>` : '<span></span>'}
     <div class="tr-mo-foot-right">
-      <button type="button" class="btn-nav" onclick="closeMo('mo-tournament-result');showView('tournaments')"><i data-lucide="arrow-up-right"></i> ${esc(t('tournament.open_archive_btn'))}</button>
       <button type="button" class="btn btn-sec btn-sm" onclick="closeMo('mo-tournament-result')">${esc(t('modal.close'))}</button>
     </div>
   </div>`;

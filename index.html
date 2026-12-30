@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!--built:533-->
+<!--built:534-->
 <html lang="de" data-theme="light">
 <head>
 <meta charset="UTF-8">
@@ -50,11 +50,11 @@ if ('serviceWorker' in navigator) {
 <meta name="robots" content="noindex, nofollow">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Courtle</title>
-<link rel="stylesheet" href="style.css?build=533">
+<link rel="stylesheet" href="style.css?build=534">
 <link rel="apple-touch-icon" href="courtle-icon-180.png">
 <script src="/vendor/lucide/lucide.js" defer></script>
-<script src="i18n.js?build=533" defer></script>
-<script src="app.js?build=533" defer></script>
+<script src="i18n.js?build=534" defer></script>
+<script src="app.js?build=534" defer></script>
 
 <div class="app-shell">
 
@@ -85,9 +85,6 @@ if ('serviceWorker' in navigator) {
     </button>
     <button class="nav-btn" id="nav-my-transactions" onclick="showView('my-transactions')" style="display:none">
       <i data-lucide="receipt"></i><span data-i18n="nav.transactions">Transaktionen</span>
-    </button>
-    <button class="nav-btn" id="nav-tournaments" onclick="showView('tournaments')" style="display:none">
-      <i data-lucide="trophy"></i><span data-i18n="nav.tournaments">Turniere</span>
     </button>
     <div class="nav-dropdown" id="admin-nav-dd" style="display:none">
       <button class="nav-dropdown-trigger" id="nav-dd-trigger" onclick="toggleNavDD()">
@@ -846,7 +843,7 @@ if ('serviceWorker' in navigator) {
     Courtle
   </span><br>
   <span data-i18n="footer.tagline">Buchen · Spielen · Teilen</span><br>
-  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 533)</span>
+  <span style="font-size:7px;color:var(--txf);cursor:pointer" onclick="forceAppUpdate()" title="App aktualisieren">(build 534)</span>
 
 </footer>
 
@@ -862,9 +859,6 @@ if ('serviceWorker' in navigator) {
   </button>
   <button class="bnav-btn hidden" id="bnav-my-transactions" onclick="showView('my-transactions')">
     <i data-lucide="receipt"></i><span data-i18n="nav.transactions">Transaktionen</span>
-  </button>
-  <button class="bnav-btn hidden" id="bnav-tournaments" onclick="showView('tournaments')">
-    <i data-lucide="trophy"></i><span data-i18n="nav.tournaments">Turniere</span>
   </button>
   <button class="bnav-btn hidden" id="bnav-admin-dd" onclick="toggleMobileAdminMenu()">
     <i data-lucide="layout-grid"></i><span data-i18n="nav.admin">Admin</span>

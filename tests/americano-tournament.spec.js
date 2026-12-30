@@ -293,21 +293,37 @@ test.describe('Americano Tournament Mode', () => {
     await expect(resModal).toHaveClass(/open/);
     await page.click('#mo-tournament-result .mo-close');
 
-    // Check My Bookings (#view-my-history) — support both desktop and mobile nav
+    // Tournaments menu item is hidden (feature rolled out gradually via Bookings)
+    await expect(page.locator('#nav-tournaments')).toHaveCount(0);
+    await expect(page.locator('#bnav-tournaments')).toHaveCount(0);
+
+    // Check My Bookings (#view-my-history) — participating player sees Turnier-Ergebnis button
     const isMobile = await page.locator('#bottom-nav').isVisible();
     await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
     await expect(page.locator('#view-my-history')).toHaveClass(/active/);
-    await expect(page.locator('#view-my-history button:has-text("Ergebnis")')).toBeVisible();
+    const bookingResultBtn = page.locator('#view-my-history button:has-text("Turnier-Ergebnis")');
+    await expect(bookingResultBtn).toBeVisible();
+    await bookingResultBtn.click();
+    await expect(resModal).toHaveClass(/open/);
+    await expect(resModal.locator('.tr-table tbody tr')).toHaveCount(4);
+    await expect(resModal.locator('button:has-text("Im Turnier-Archiv öffnen")')).toHaveCount(0);
+    await page.click('#mo-tournament-result .mo-close');
 
-    // Check Tournaments Archive (#view-tournaments) shows full standings table on card
-    await page.click(isMobile ? '#bnav-tournaments' : '#nav-tournaments');
-    await expect(page.locator('#view-tournaments')).toHaveClass(/active/);
-    await expect(page.locator('#tournaments-content .tr-archive-card')).toHaveCount(1);
-    await expect(page.locator('#tournaments-content .tr-archive-card .tr-podium-mini')).toHaveCount(0);
-    await expect(page.locator('#tournaments-content .tr-archive-card .tr-table tbody tr')).toHaveCount(4);
-
-    await page.click('#tournaments-tab-overall');
-    await expect(page.locator('#tournaments-content .tr-table tbody tr')).toHaveCount(4);
+    // Non-participating player (Spieler 5) must NOT see the result button
+    const p5Res = await request.post('/api.php/players', {
+      headers: { 'Content-Type': 'application/json', 'X-Token': adminToken },
+      data: { name: 'Spieler 5', pin: PLAYER_PIN },
+    });
+    expect(p5Res.status()).toBe(201);
+    const p5 = await p5Res.json();
+    const p5Auth = await (await request.post('/api.php/auth', {
+      data: { player_id: p5.id, pin: PLAYER_PIN },
+    })).json();
+    await loginInBrowser(page, p5Auth.token, p5.id);
+    await expect(page.locator('#view-sessions button:has-text("Turnier-Ergebnis")')).toHaveCount(0);
+    await page.click(isMobile ? '#bnav-my-history' : '#nav-my-history');
+    await expect(page.locator('#view-my-history')).toHaveClass(/active/);
+    await expect(page.locator('#view-my-history button:has-text("Turnier-Ergebnis")')).toHaveCount(0);
 
     // Login as Admin and check Admin Session Planner (#view-admin-plan)
     await loginInBrowser(page, adminToken, players[0].id);
