@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:538
-const CLIENT_BUILD = 538;
+// built:539
+const CLIENT_BUILD = 539;
 let S = {
   players: [],
   transactions: [],
@@ -9475,7 +9475,20 @@ function renderTournamentModal() {
           ? `${m.courtName} · ${trFinalGroupLabel(grpNum)}`
           : (isWinnersCourt ? `${m.courtName} · ${t('tournament.sets_winners_court')}` : m.courtName);
         return `<div class="tr-court-card${scored ? ' scored' : ''}">
+          <svg class="tr-court-lines" viewBox="0 0 320 156" preserveAspectRatio="none" aria-hidden="true">
+            <rect x="8" y="10" width="304" height="136" rx="8" fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            <rect x="9" y="11" width="151" height="134" rx="7" fill="rgba(255,255,255,0.04)"/>
+            <rect x="160" y="11" width="151" height="134" rx="7" fill="rgba(0,0,0,0.06)"/>
+            <line x1="56" y1="10" x2="56" y2="146" stroke="rgba(255,255,255,0.62)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+            <line x1="264" y1="10" x2="264" y2="146" stroke="rgba(255,255,255,0.62)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+            <line x1="56" y1="78" x2="264" y2="78" stroke="rgba(255,255,255,0.62)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+            <line x1="160" y1="6" x2="160" y2="150" stroke="rgba(0,0,0,0.34)" stroke-width="8" vector-effect="non-scaling-stroke"/>
+            <line x1="160" y1="6" x2="160" y2="150" stroke="#ffffff" stroke-width="3.2" vector-effect="non-scaling-stroke"/>
+            <circle cx="160" cy="10" r="3" fill="#ffffff"/>
+            <circle cx="160" cy="146" r="3" fill="#ffffff"/>
+          </svg>
           <div class="tr-court-pill${pillCls}">${esc(pillText)}</div>
+          <div class="tr-court-vs" aria-hidden="true">${esc(t('teams.vs', 'vs'))}</div>
           <div class="tr-court-grid">
             <div class="tr-court-side left">
               ${courtPlayer(m.teamA?.[0])}
