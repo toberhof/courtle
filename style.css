@@ -4756,7 +4756,14 @@ body:has(.pin-modal-overlay.open) {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp3);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+.tr-setup-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.tr-setup-row .ios-stepper {
+  flex-shrink: 0;
 }
 
 .tr-setup-label {
@@ -4791,36 +4798,82 @@ body:has(.pin-modal-overlay.open) {
   color: var(--pri);
 }
 
-.tr-setup-roster {
+.tr-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tr-choice-card {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  border: 1.5px solid var(--bor);
+  background: var(--sur2);
+  color: var(--tx);
+  cursor: pointer;
+  transition: border-color var(--tr), background var(--tr), transform var(--tr);
+}
+.tr-choice-card:hover {
+  border-color: var(--pri);
+}
+.tr-choice-card:active {
+  transform: scale(.985);
+}
+.tr-choice-card.recommended {
+  border-color: var(--pri);
+  background: color-mix(in srgb, var(--pri) 8%, var(--sur));
+}
+.tr-choice-head {
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-radius: var(--r-md);
-  background: var(--sur2);
-  border: 1px solid oklch(from var(--tx) l c h / .08);
+  flex-wrap: wrap;
+}
+.tr-choice-title {
   font-size: var(--text-sm);
-  font-weight: 700;
+  font-weight: 800;
   color: var(--tx);
 }
-
-.tr-roster-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tr-roster-item i,
-.tr-roster-item svg {
-  width: 15px;
-  height: 15px;
+.tr-choice-card.recommended .tr-choice-title {
   color: var(--pri);
 }
-
-.tr-roster-sep {
+.tr-choice-badge {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  padding: 2px 7px;
+  border-radius: var(--r-full);
+  background: var(--pri);
+  color: var(--txi);
+}
+.tr-choice-desc {
+  font-size: var(--text-xs);
   color: var(--txm);
+  line-height: 1.35;
+}
+.tr-choice-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid oklch(from var(--tx) l c h / .08);
+}
+.tr-choice-match-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: var(--text-xs);
+}
+.tr-choice-match-teams {
+  font-weight: 700;
+  color: var(--tx);
 }
 
 .tr-info-hint {

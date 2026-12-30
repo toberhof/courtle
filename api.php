@@ -4074,6 +4074,9 @@ function handle_tournament_create(): void {
         if ($mode === 'sets' || $scoring === 'set') {
             $cleanRound['scoring'] = 'set';
         }
+        if ($mode === 'sets' && (($rd['roundKind'] ?? '') === 'third')) {
+            $cleanRound['roundKind'] = 'third';
+        }
         if ($stage === 'final') {
             $cleanRound['stage'] = 'final';
             if ($scoring !== 'set') {

@@ -91,11 +91,10 @@ test.describe('Americano Tournament Mode', () => {
     const modal = page.locator('#mo-tournament');
     await expect(modal).toHaveClass(/open/);
 
-    // Verify simplified default setup configuration for 8 players / 2 courts
+    // Verify simplified default setup configuration (roster banner removed)
     await expect(page.locator('#tr-points-input')).toHaveValue('24');
     await expect(page.locator('#tr-rounds-input')).toHaveValue('7');
-    await expect(page.locator('#tr-setup-roster')).toContainText('8 Spieler');
-    await expect(page.locator('#tr-setup-roster')).toContainText('2 Courts');
+    await expect(page.locator('#tr-setup-roster')).toHaveCount(0);
     await expect(page.locator('#tr-courts-input')).toHaveCount(0);
     await expect(modal.locator('.tr-player-toggle')).toHaveCount(0);
 
@@ -777,6 +776,33 @@ test.describe('Americano Tournament Mode', () => {
     await page.click('#tr-score-1-1-a');
     await scorePicker.locator('.tr-score-opt[data-points="6"]').click();
     await scorePicker.locator('.tr-score-opt[data-points="0"]').click();
+
+    // After Set 2 (c0Win & c0Lose win), Ladder would repeat Set 1 -> modal asks for 3rd unplayed pairing vs Ladder
+    await expect(page.locator('#tr-sets-add-next-btn')).toBeVisible();
+    await page.click('#tr-sets-add-next-btn');
+    await expect(page.locator('#tr-sets-pick-third')).toBeVisible();
+    await expect(page.locator('#tr-sets-pick-ladder')).toBeVisible();
+    await page.click('#tr-sets-pick-third');
+
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(3);
+    await expect(page.locator('#mo-tournament .tr-court-pill.final-top')).toHaveCount(0);
+    const set3Draft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
+    expect(set3Draft.rounds[2].roundKind).toBe('third');
+    const s3m0 = set3Draft.rounds[2].matches[0];
+    const s3m1 = set3Draft.rounds[2].matches[1];
+    expect([...s3m0.teamA].sort()).toEqual(c0Win);
+    expect([...s3m0.teamB].sort()).toEqual(c1Lose);
+    expect([...s3m1.teamA].sort()).toEqual(c1Win);
+    expect([...s3m1.teamB].sort()).toEqual(c0Lose);
+
+    // Remove unscored Set 3 -> Summary offers 3rd-pairing promo -> clicking it jumps straight into Set 3
+    await page.click('#tr-sets-remove-last-btn');
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(2);
+    await page.click('#tr-finish-btn');
+    await expect(page.locator('#tr-sets-add-third-btn')).toBeVisible();
+    await page.click('#tr-sets-add-third-btn');
+    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(3);
+    await page.click('#tr-sets-remove-last-btn');
 
     // Verify Finish -> Summary -> Save to backend
     await page.click('#tr-finish-btn');
