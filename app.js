@@ -1,8 +1,8 @@
 // ════════════════════════════════════════
 // STATE
 // ════════════════════════════════════════
-// built:536
-const CLIENT_BUILD = 536;
+// built:537
+const CLIENT_BUILD = 537;
 let S = {
   players: [],
   transactions: [],
@@ -7785,6 +7785,9 @@ const TR_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 let _trState = null;       // Active modal state (setup | play | summary)
 let _trResultCtx = { list: [], index: 0, tab: 'standings' };
 let _tournamentsTab = 'results';
+let _trShuffleTimer = null;
+let _trDealTimer = null;
+const TR_FINAL_PAIRING_VARIANTS = [ [[0, 3], [1, 2]], [[0, 2], [1, 3]], [[0, 1], [2, 3]] ];
 
 function shuffleArray(arr) {
   const a = [...arr];
@@ -8078,6 +8081,7 @@ function computeAmericanoStandings(players, rounds) {
   });
 
   (rounds || []).forEach(rd => {
+    if (!rd || rd.scoring === 'set') return;
     (rd.matches || []).forEach(m => {
       if (m.scoreA === null || m.scoreA === undefined || m.scoreB === null || m.scoreB === undefined) return;
       const sA = Number(m.scoreA);
@@ -8105,7 +8109,7 @@ function computeAmericanoStandings(players, rounds) {
     });
   });
 
-  const firstFinalRound = (rounds || []).find(rd => rd && rd.stage === 'final') || null;
+  const firstFinalRound = (rounds || []).find(rd => rd && rd.stage === 'final' && rd.scoring !== 'set') || null;
   const hasFinals = firstFinalRound !== null;
   const groupMap = new Map();
   let fallbackGroup = 99;
@@ -8274,6 +8278,16 @@ function openTournamentModal(sessId) {
   const courtsCount = Math.max(1, Math.min(maxCourts, Math.floor(uniqueIds.length / 4)));
   const courtNames = activeCourtIndices.map(ci => getCourtLabel(sess, ci));
 
+  const roundsCount = getRecommendedAmericanoRounds(uniqueIds.length, courtsCount);
+  const players = uniqueIds.map(pid => ({
+    id: pid,
+    name: tournamentPlayerDisplayName(pid, uniqueIds),
+    isGuest: pid.includes('|'),
+  }));
+  const previewRounds = uniqueIds.length >= 4
+    ? generateAmericanoSchedule(uniqueIds, courtsCount, roundsCount, courtNames.slice(0, courtsCount))
+    : [];
+
   _trState = {
     sessionId: sess.id || sess.date,
     sessionDate: sess.date,
@@ -8282,14 +8296,15 @@ function openTournamentModal(sessId) {
     playTab: 'rounds',
     currentRound: 0,
     pointsPerRound: 24,
-    roundsCount: getRecommendedAmericanoRounds(uniqueIds.length, courtsCount),
+    roundsCount,
     roundsCustomized: false,
     courtsCount,
     maxCourts,
     availableCourtNames: courtNames,
     availablePlayerIds: uniqueIds,
     selectedPlayerIds: [...uniqueIds],
-    players: [],
+    players,
+    previewRounds,
     rounds: [],
     saving: false,
     savedId: null,
@@ -8314,7 +8329,110 @@ function trStepRounds(delta) {
   if (!_trState || _trState.step !== 'setup') return;
   _trState.roundsCount = Math.max(1, Math.min(30, _trState.roundsCount + delta));
   _trState.roundsCustomized = true;
+  if (_trState.selectedPlayerIds.length >= 4) {
+    const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
+    _trState.previewRounds = generateAmericanoSchedule(_trState.selectedPlayerIds, _trState.courtsCount, _trState.roundsCount, courtNames);
+  }
   renderTournamentModal();
+}
+
+function trRoundPairingSig(rounds) {
+  const r0 = rounds?.[0]?.matches || [];
+  return r0.map(m => {
+    const a = [...(m.teamA || [])].sort().join('+');
+    const b = [...(m.teamB || [])].sort().join('+');
+    return a < b ? `${a}v${b}` : `${b}v${a}`;
+  }).sort().join('|');
+}
+
+function trRenderSetupPreviewCourtsHtml(previewRound, players, extraClass = '') {
+  if (!previewRound || !(previewRound.matches || []).length) return '';
+  const nameMap = new Map((players || []).map(p => [p.id, p.name]));
+  let staggerIdx = 0;
+  const chip = (pid) => {
+    if (!pid) return '';
+    const isMe = guestId && baseId(pid) === guestId && !String(pid).includes('|');
+    const p = S.players.find(x => x.id === baseId(pid));
+    const iconName = p ? playerIcon(p, String(pid).includes('|')) : 'user';
+    const idx = staggerIdx++;
+    return `<div class="tr-preview-player${isMe ? ' me' : ''}" style="--stagger:${idx}" title="${esc(nameMap.get(pid) || '?')}">
+      <i data-lucide="${iconName}" style="width:12px;height:12px;flex-shrink:0"></i>
+      <span>${esc(nameMap.get(pid) || '?')}</span>
+    </div>`;
+  };
+  const cls = extraClass ? ` ${extraClass}` : '';
+  const courtsHtml = (previewRound.matches || []).map(m => `
+    <div class="tr-preview-court${cls}">
+      <div class="tr-preview-court-head"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName)}</div>
+      <div class="tr-preview-court-row">
+        <div class="tr-preview-team">${(m.teamA || []).map(chip).join('')}</div>
+        <span class="tr-preview-vs">${esc(t('teams.vs', 'vs'))}</span>
+        <div class="tr-preview-team">${(m.teamB || []).map(chip).join('')}</div>
+      </div>
+    </div>
+  `).join('');
+  const benchHtml = (previewRound.bench || []).length > 0
+    ? `<div class="tr-preview-bench">${esc(t('teams.bench'))}: ${(previewRound.bench || []).map(pid => esc(nameMap.get(pid) || '?')).join(', ')}</div>`
+    : '';
+  return `<div class="tr-preview-courts">${courtsHtml}</div>${benchHtml}`;
+}
+
+function trShuffleSetupPreview() {
+  if (!_trState || _trState.step !== 'setup' || _trState.selectedPlayerIds.length < 4) return;
+  const curSig = trRoundPairingSig(_trState.previewRounds);
+  const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
+  let nextRounds = _trState.previewRounds || [];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = generateAmericanoSchedule(_trState.selectedPlayerIds, _trState.courtsCount, _trState.roundsCount, courtNames);
+    nextRounds = candidate;
+    if (trRoundPairingSig(candidate) !== curSig) break;
+  }
+  _trState.previewRounds = nextRounds;
+
+  if (_trShuffleTimer) { clearTimeout(_trShuffleTimer); _trShuffleTimer = null; }
+  if (_trDealTimer) { clearTimeout(_trDealTimer); _trDealTimer = null; }
+
+  const courtsWrap = document.getElementById('tr-setup-preview-courts');
+  const card = document.getElementById('tr-setup-preview');
+  const btn = document.getElementById('tr-setup-shuffle-btn');
+  if (!courtsWrap || !card) {
+    renderTournamentModal();
+    return;
+  }
+
+  const prefersReduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (prefersReduced) {
+    courtsWrap.innerHTML = trRenderSetupPreviewCourtsHtml(_trState.previewRounds[0], _trState.players);
+    lucide.createIcons();
+    return;
+  }
+
+  card.classList.remove('shuffling');
+  void card.offsetWidth;
+  card.classList.add('shuffling');
+  if (btn) {
+    btn.classList.remove('spinning');
+    void btn.offsetWidth;
+    btn.classList.add('spinning');
+  }
+
+  _trShuffleTimer = setTimeout(() => {
+    _trShuffleTimer = null;
+    if (!_trState || _trState.step !== 'setup') return;
+    const cw = document.getElementById('tr-setup-preview-courts');
+    const c = document.getElementById('tr-setup-preview');
+    if (c) c.classList.remove('shuffling');
+    if (cw) {
+      cw.innerHTML = trRenderSetupPreviewCourtsHtml(_trState.previewRounds[0], _trState.players, 'dealing');
+      lucide.createIcons();
+    }
+    _trDealTimer = setTimeout(() => {
+      _trDealTimer = null;
+      document.querySelectorAll('#tr-setup-preview-courts .tr-preview-court.dealing').forEach(el => el.classList.remove('dealing'));
+      const b = document.getElementById('tr-setup-shuffle-btn');
+      if (b) b.classList.remove('spinning');
+    }, 360);
+  }, 180);
 }
 
 function trGetRoundPoints(rd) {
@@ -8356,64 +8474,50 @@ function formatTournamentMetaSummary(pointsPerRound, rounds, playerCount) {
     .replace('{players}', playerCount);
 }
 
-function generateFinalRounds(prelimStandings, courtsCount, courtNames, format, finalPoints, startRoundNum) {
+function generateFinalSetRound(prelimStandings, courtsCount, courtNames, pairingIdxList, roundNum) {
   const numGroups = Math.min(courtsCount, Math.floor(prelimStandings.length / 4));
   const groups = [];
   for (let g = 0; g < numGroups; g++) {
     groups.push(prelimStandings.slice(g * 4, g * 4 + 4).map(r => r.playerId));
   }
   const bench = prelimStandings.slice(numGroups * 4).map(r => r.playerId);
-  const templates = format === 'single'
-    ? [ [[0, 3], [1, 2]] ]
-    : [ [[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]] ];
 
-  return templates.map((pairings, i) => ({
-    round: startRoundNum + i,
+  return {
+    round: roundNum,
     stage: 'final',
-    finalRound: i + 1,
-    finalTotal: templates.length,
-    pointsPerRound: finalPoints,
-    matches: groups.map((gIds, g) => ({
-      courtIndex: g,
-      courtName: courtNames[g] || `Court ${g + 1}`,
-      group: g + 1,
-      teamA: [gIds[pairings[0][0]], gIds[pairings[0][1]]],
-      teamB: [gIds[pairings[1][0]], gIds[pairings[1][1]]],
-      scoreA: null,
-      scoreB: null,
-    })),
+    scoring: 'set',
+    finalRound: 1,
+    finalTotal: 1,
+    matches: groups.map((gIds, g) => {
+      const variant = TR_FINAL_PAIRING_VARIANTS[(pairingIdxList?.[g] || 0) % TR_FINAL_PAIRING_VARIANTS.length];
+      return {
+        courtIndex: g,
+        courtName: courtNames[g] || `Court ${g + 1}`,
+        group: g + 1,
+        teamA: [gIds[variant[0][0]], gIds[variant[0][1]]],
+        teamB: [gIds[variant[1][0]], gIds[variant[1][1]]],
+        scoreA: null,
+        scoreB: null,
+      };
+    }),
     bench: [...bench],
-  }));
+  };
 }
 
 function trOpenFinalsSetup() {
   if (!_trState || _trState.players.length < 8 || _trState.courtsCount < 2) return;
   if ((_trState.rounds || []).some(r => r && r.stage === 'final')) return;
-  _trState.finalsConfig = { format: 'mini3', pointsPerRound: 16 };
+  _trState.finalsConfig = { pairingIdx: [] };
   _trState.step = 'finals-setup';
   renderTournamentModal();
 }
 
-function trSetFinalsFormat(fmt) {
+function trCycleFinalsPairing(groupIdx) {
   if (!_trState || _trState.step !== 'finals-setup') return;
-  const nextFmt = fmt === 'single' ? 'single' : 'mini3';
-  const defaultPts = nextFmt === 'single' ? (_trState.pointsPerRound || 24) : 16;
-  _trState.finalsConfig = { format: nextFmt, pointsPerRound: defaultPts };
+  const list = Array.isArray(_trState.finalsConfig?.pairingIdx) ? [..._trState.finalsConfig.pairingIdx] : [];
+  list[groupIdx] = ((list[groupIdx] || 0) + 1) % TR_FINAL_PAIRING_VARIANTS.length;
+  _trState.finalsConfig = { pairingIdx: list };
   renderTournamentModal();
-}
-
-function trSetFinalsPoints(val) {
-  if (!_trState || _trState.step !== 'finals-setup') return;
-  const cur = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
-  const n = Math.max(4, Math.min(99, parseInt(val, 10) || (cur.format === 'single' ? (_trState.pointsPerRound || 24) : 16)));
-  _trState.finalsConfig = { ...cur, pointsPerRound: n };
-  renderTournamentModal();
-}
-
-function trStepFinalsPoints(delta) {
-  if (!_trState || _trState.step !== 'finals-setup') return;
-  const curPts = _trState.finalsConfig?.pointsPerRound || 16;
-  trSetFinalsPoints(curPts + delta);
 }
 
 function trCancelFinalsSetup() {
@@ -8426,17 +8530,16 @@ function trStartFinals() {
   if (!_trState || _trState.step !== 'finals-setup') return;
   const prelimRounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
   const prelimStandings = computeAmericanoStandings(_trState.players, prelimRounds);
-  const cfg = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
+  const pairingIdx = _trState.finalsConfig?.pairingIdx || [];
   const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
-  const finalRounds = generateFinalRounds(
+  const finalRound = generateFinalSetRound(
     prelimStandings,
     _trState.courtsCount,
     courtNames,
-    cfg.format,
-    cfg.pointsPerRound,
+    pairingIdx,
     prelimRounds.length + 1
   );
-  _trState.rounds = [...prelimRounds, ...finalRounds];
+  _trState.rounds = [...prelimRounds, finalRound];
   _trState.currentRound = prelimRounds.length;
   _trState.step = 'play';
   _trState.playTab = 'rounds';
@@ -8452,7 +8555,7 @@ function trRemoveFinals() {
   const finalRounds = (_trState.rounds || []).filter(r => r && r.stage === 'final');
   if (!finalRounds.length) return;
   const anyFinalScored = finalRounds.some(rd =>
-    (rd.matches || []).some(m => m.scoreA !== null && m.scoreB !== null)
+    (rd.matches || []).some(m => (m.scoreA !== null && m.scoreA !== undefined) || (m.scoreB !== null && m.scoreB !== undefined))
   );
   if (anyFinalScored) return;
   _trState.rounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
@@ -8470,16 +8573,24 @@ function trStartTournament() {
     showToast(t('tournament.min_players_err'));
     return;
   }
-  const players = _trState.selectedPlayerIds.map(pid => ({
-    id: pid,
-    name: tournamentPlayerDisplayName(pid, _trState.selectedPlayerIds),
-    isGuest: pid.includes('|'),
-  }));
+  if (_trShuffleTimer) { clearTimeout(_trShuffleTimer); _trShuffleTimer = null; }
+  if (_trDealTimer) { clearTimeout(_trDealTimer); _trDealTimer = null; }
+
+  const players = (_trState.players && _trState.players.length === _trState.selectedPlayerIds.length)
+    ? _trState.players
+    : _trState.selectedPlayerIds.map(pid => ({
+        id: pid,
+        name: tournamentPlayerDisplayName(pid, _trState.selectedPlayerIds),
+        isGuest: pid.includes('|'),
+      }));
   const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
-  const rounds = generateAmericanoSchedule(_trState.selectedPlayerIds, _trState.courtsCount, _trState.roundsCount, courtNames);
+  const rounds = (Array.isArray(_trState.previewRounds) && _trState.previewRounds.length === _trState.roundsCount)
+    ? _trState.previewRounds
+    : generateAmericanoSchedule(_trState.selectedPlayerIds, _trState.courtsCount, _trState.roundsCount, courtNames);
 
   _trState.players = players;
   _trState.rounds = rounds;
+  delete _trState.previewRounds;
   _trState.step = 'play';
   _trState.playTab = 'rounds';
   _trState.summaryTab = 'standings';
@@ -8491,31 +8602,6 @@ function trStartTournament() {
   renderTournamentModal();
   renderSessions();
   if (isAdmin && document.getElementById('view-admin-plan')?.classList.contains('active')) renderAdminPlan();
-}
-
-function trReshuffleSchedule() {
-  if (!_trState || _trState.step !== 'play') return;
-  if (getTournamentDraftProgress(_trState).done > 0) return;
-  const sigOf = (rounds) => {
-    const r0 = rounds?.[0]?.matches || [];
-    return r0.map(m => {
-      const a = [...(m.teamA || [])].sort().join('+');
-      const b = [...(m.teamB || [])].sort().join('+');
-      return a < b ? `${a}v${b}` : `${b}v${a}`;
-    }).sort().join('|');
-  };
-  const curSig = sigOf(_trState.rounds);
-  const playerIds = (_trState.players || []).map(p => p.id);
-  const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
-  let nextRounds = _trState.rounds;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = generateAmericanoSchedule(playerIds, _trState.courtsCount, _trState.rounds.length, courtNames);
-    nextRounds = candidate;
-    if (sigOf(candidate) !== curSig) break;
-  }
-  _trState.rounds = nextRounds;
-  saveLocalTournamentDraft(_trState);
-  renderTournamentModal();
 }
 
 function trSetPlayTab(tab) {
@@ -8541,9 +8627,25 @@ function trGoRound(idx) {
 
 function trApplyMatchScore(roundIdx, matchIdx, side, rawVal) {
   if (!_trState || !_trState.rounds[roundIdx]) return;
-  const m = _trState.rounds[roundIdx].matches[matchIdx];
+  const rd = _trState.rounds[roundIdx];
+  const m = rd.matches[matchIdx];
   if (!m) return;
-  const maxPts = trGetRoundPoints(_trState.rounds[roundIdx]);
+  if (rd.scoring === 'set') {
+    if (rawVal === '' || rawVal === null || rawVal === undefined) {
+      m.scoreA = null;
+      m.scoreB = null;
+    } else {
+      let v = parseInt(rawVal, 10);
+      if (Number.isNaN(v)) return;
+      v = Math.max(0, Math.min(99, v));
+      if (side === 'A') m.scoreA = v;
+      else m.scoreB = v;
+    }
+    saveLocalTournamentDraft(_trState);
+    renderTournamentModal();
+    return;
+  }
+  const maxPts = trGetRoundPoints(rd);
   if (rawVal === '' || rawVal === null || rawVal === undefined) {
     m.scoreA = null;
     m.scoreB = null;
@@ -8579,14 +8681,18 @@ function trResetMatchScore(roundIdx, matchIdx) {
 
 function trOpenScorePicker(roundIdx, matchIdx, side) {
   if (!_trState || !_trState.rounds[roundIdx]) return;
-  const m = _trState.rounds[roundIdx].matches[matchIdx];
+  const rd = _trState.rounds[roundIdx];
+  const m = rd.matches[matchIdx];
   if (!m) return;
-  const maxPts = trGetRoundPoints(_trState.rounds[roundIdx]);
+  const isSet = rd.scoring === 'set';
+  const maxPts = isSet ? 9 : trGetRoundPoints(rd);
   const nameMap = new Map((_trState.players || []).map(p => [p.id, p.name]));
   const teamIds = side === 'A' ? (m.teamA || []) : (m.teamB || []);
   const teamNames = teamIds.map(id => nameMap.get(id) || '?').join(' & ');
   const curVal = side === 'A' ? m.scoreA : m.scoreB;
-  const scored = m.scoreA !== null && m.scoreA !== undefined && m.scoreB !== null && m.scoreB !== undefined;
+  const hasA = m.scoreA !== null && m.scoreA !== undefined;
+  const hasB = m.scoreB !== null && m.scoreB !== undefined;
+  const anyScored = isSet ? (hasA || hasB) : (hasA && hasB);
 
   const titleEl = document.getElementById('mo-tr-sp-title');
   const subEl = document.getElementById('mo-tr-sp-sub');
@@ -8595,16 +8701,16 @@ function trOpenScorePicker(roundIdx, matchIdx, side) {
   if (!gridEl || !footEl) return;
 
   if (titleEl) titleEl.textContent = `${m.courtName || `Court ${(m.courtIndex || 0) + 1}`} · ${teamNames}`;
-  if (subEl) subEl.textContent = t('tournament.pick_score_hint').replace('{points}', maxPts);
+  if (subEl) subEl.textContent = isSet ? t('tournament.pick_set_hint') : t('tournament.pick_score_hint').replace('{points}', maxPts);
 
   const buttons = [];
   for (let v = 0; v <= maxPts; v++) {
-    const isSel = scored && Number(curVal) === v;
+    const isSel = curVal !== null && curVal !== undefined && Number(curVal) === v;
     buttons.push(`<button type="button" class="tr-score-opt${isSel ? ' selected' : ''}" data-points="${v}" aria-pressed="${isSel ? 'true' : 'false'}" onclick="trPickScore(${roundIdx},${matchIdx},'${side}',${v})">${v}</button>`);
   }
   gridEl.innerHTML = buttons.join('');
 
-  footEl.innerHTML = scored
+  footEl.innerHTML = anyScored
     ? `<button type="button" class="btn btn-dan btn-sm" id="tr-sp-reset-btn" onclick="trResetMatchScore(${roundIdx},${matchIdx});closeMo('mo-tr-score-picker')"><i data-lucide="rotate-ccw"></i> ${esc(t('tournament.reset_score'))}</button>`
     : '';
 
@@ -8612,8 +8718,18 @@ function trOpenScorePicker(roundIdx, matchIdx, side) {
 }
 
 function trPickScore(roundIdx, matchIdx, side, val) {
+  const rd = _trState?.rounds?.[roundIdx];
+  const m = rd?.matches?.[matchIdx];
+  const isSet = rd?.scoring === 'set';
+  const otherSide = side === 'A' ? 'B' : 'A';
+  const otherVal = m ? (otherSide === 'A' ? m.scoreA : m.scoreB) : null;
+  const shouldAdvance = isSet && (otherVal === null || otherVal === undefined);
   trApplyMatchScore(roundIdx, matchIdx, side, val);
-  closeMo('mo-tr-score-picker');
+  if (shouldAdvance) {
+    trOpenScorePicker(roundIdx, matchIdx, otherSide);
+  } else {
+    closeMo('mo-tr-score-picker');
+  }
 }
 
 function trRequestFinish() {
@@ -8791,6 +8907,46 @@ function renderTournamentStandingsTableHtml(standings, captionText) {
   </div>`;
 }
 
+function renderFinalSetShowcaseHtml(rounds, players) {
+  const finalSetRounds = (rounds || []).filter(r => r && r.stage === 'final' && r.scoring === 'set');
+  if (!finalSetRounds.length) return '';
+  const nameMap = new Map((players || []).map(p => [p.id, p.name]));
+  const fmtTeam = (ids) => (ids || []).map(id => {
+    const label = esc(nameMap.get(id) || '?');
+    const isMe = guestId && baseId(id) === guestId && !String(id).includes('|');
+    return isMe ? `<span class="tr-ro-me">${label}</span>` : label;
+  }).join(' & ');
+
+  return finalSetRounds.map(rd => `
+    <div class="tr-final-set-box">
+      <div class="tr-final-set-head">
+        <span class="court-mixer-title"><i data-lucide="trophy" style="width:12px;height:12px"></i> ${esc(t('tournament.final_set_section_title'))}</span>
+        <span class="badge bg-neu tr-ro-pts-pill">${esc(t('tournament.final_set_unrated'))}</span>
+      </div>
+      ${(rd.matches || []).map((m, mi) => {
+        const hasA = m.scoreA !== null && m.scoreA !== undefined;
+        const hasB = m.scoreB !== null && m.scoreB !== undefined;
+        const scored = hasA && hasB;
+        const clsA = scored ? (m.scoreA > m.scoreB ? ' win' : (m.scoreA < m.scoreB ? ' lose' : ' draw')) : '';
+        const clsB = scored ? (m.scoreB > m.scoreA ? ' win' : (m.scoreB < m.scoreA ? ' lose' : ' draw')) : '';
+        const grpNum = m.group || (mi + 1);
+        const grpTag = `<span class="tr-ro-group-tag${grpNum === 1 ? ' top' : (grpNum === 2 ? ' low' : '')}">${esc(trFinalGroupLabel(grpNum))}</span>`;
+        return `<div class="tr-ro-match">
+          <div class="tr-ro-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}${grpTag}</div>
+          <div class="tr-ro-team${clsA}">
+            <span class="tr-ro-names">${fmtTeam(m.teamA)}</span>
+            <span class="tr-ro-score">${hasA ? m.scoreA : '–'}</span>
+          </div>
+          <div class="tr-ro-team${clsB}">
+            <span class="tr-ro-names">${fmtTeam(m.teamB)}</span>
+            <span class="tr-ro-score">${hasB ? m.scoreB : '–'}</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  `).join('');
+}
+
 function renderTournamentReadOnlyRoundsHtml(rounds, players) {
   const nameMap = new Map((players || []).map(p => [p.id, p.name]));
   const fmtTeam = (ids) => (ids || []).map(id => {
@@ -8800,13 +8956,16 @@ function renderTournamentReadOnlyRoundsHtml(rounds, players) {
   }).join(' & ');
   return `<div class="tr-summary-rounds">${(rounds || []).map(rd => {
     const isFinal = rd && rd.stage === 'final';
+    const isSet = isFinal && rd.scoring === 'set';
     const roundTitle = isFinal
       ? ((rd.finalTotal || 1) > 1
           ? t('tournament.final_round_of').replace('{current}', rd.finalRound || 1).replace('{total}', rd.finalTotal)
           : t('tournament.final_round_single'))
       : t('tournament.round_label').replace('{n}', rd.round);
     const ptsPill = isFinal
-      ? `<span class="badge bg-neu tr-ro-pts-pill">${trGetRoundPoints(rd)} ${esc(t('tournament.col_points'))}</span>`
+      ? (isSet
+          ? `<span class="badge bg-neu tr-ro-pts-pill">${esc(t('tournament.set_badge'))}</span>`
+          : `<span class="badge bg-neu tr-ro-pts-pill">${trGetRoundPoints(rd)} ${esc(t('tournament.col_points'))}</span>`)
       : '';
     return `<div class="tr-ro-round${isFinal ? ' final' : ''}">
       <div class="tr-ro-round-head">
@@ -8814,7 +8973,9 @@ function renderTournamentReadOnlyRoundsHtml(rounds, players) {
         ${ptsPill}
       </div>
       ${(rd.matches || []).map((m, mi) => {
-        const scored = m.scoreA !== null && m.scoreA !== undefined && m.scoreB !== null && m.scoreB !== undefined;
+        const hasA = m.scoreA !== null && m.scoreA !== undefined;
+        const hasB = m.scoreB !== null && m.scoreB !== undefined;
+        const scored = hasA && hasB;
         const clsA = scored ? (m.scoreA > m.scoreB ? ' win' : (m.scoreA < m.scoreB ? ' lose' : ' draw')) : '';
         const clsB = scored ? (m.scoreB > m.scoreA ? ' win' : (m.scoreB < m.scoreA ? ' lose' : ' draw')) : '';
         const grpNum = isFinal ? (m.group || (mi + 1)) : 0;
@@ -8825,11 +8986,11 @@ function renderTournamentReadOnlyRoundsHtml(rounds, players) {
           <div class="tr-ro-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(m.courtName || `Court ${(m.courtIndex || 0) + 1}`)}${grpTag}</div>
           <div class="tr-ro-team${clsA}">
             <span class="tr-ro-names">${fmtTeam(m.teamA)}</span>
-            <span class="tr-ro-score">${scored ? m.scoreA : '–'}</span>
+            <span class="tr-ro-score">${hasA ? m.scoreA : '–'}</span>
           </div>
           <div class="tr-ro-team${clsB}">
             <span class="tr-ro-names">${fmtTeam(m.teamB)}</span>
-            <span class="tr-ro-score">${scored ? m.scoreB : '–'}</span>
+            <span class="tr-ro-score">${hasB ? m.scoreB : '–'}</span>
           </div>
         </div>`;
       }).join('')}
@@ -8883,9 +9044,7 @@ function renderTournamentModal() {
         <div class="tr-preset-pills">
           ${presets.map(p => `<button type="button" class="tr-preset-pill${_trState.pointsPerRound === p ? ' active' : ''}" onclick="trSetPoints(${p})">${p}</button>`).join('')}
         </div>
-      </div>
-
-      <div class="tr-setup-section">
+        <div class="tr-setup-divider"></div>
         <div class="tr-setup-row">
           <div class="tr-setup-label">${esc(t('tournament.rounds_label'))}</div>
           <div class="ios-stepper">
@@ -8895,6 +9054,18 @@ function renderTournamentModal() {
           </div>
         </div>
       </div>
+
+      ${selCount >= 4 && _trState.previewRounds?.[0] ? `
+        <div id="tr-setup-preview" class="tr-preview-card">
+          <div class="tr-preview-head">
+            <span class="tr-setup-label">${esc(t('tournament.setup_preview_title'))}</span>
+            <button type="button" class="btn btn-sec btn-sm" id="tr-setup-shuffle-btn" onclick="trShuffleSetupPreview()">
+              <i data-lucide="dices"></i> ${esc(t('tournament.reshuffle_btn'))}
+            </button>
+          </div>
+          <div id="tr-setup-preview-courts">${trRenderSetupPreviewCourtsHtml(_trState.previewRounds[0], _trState.players)}</div>
+        </div>
+      ` : ''}
 
       <div class="tr-info-hint">
         <i data-lucide="sparkles"></i>
@@ -8915,65 +9086,45 @@ function renderTournamentModal() {
   if (_trState.step === 'finals-setup') {
     if (titleEl) titleEl.textContent = t('tournament.finals_title');
     if (subEl) { subEl.style.display = ''; subEl.textContent = t('tournament.finals_subtitle'); }
-    const cfg = _trState.finalsConfig || { format: 'mini3', pointsPerRound: 16 };
+    const pairingIdx = _trState.finalsConfig?.pairingIdx || [];
     const prelimRounds = (_trState.rounds || []).filter(r => r && r.stage !== 'final');
     const prelimStandings = computeAmericanoStandings(_trState.players, prelimRounds);
     const numGroups = Math.min(_trState.courtsCount, Math.floor(prelimStandings.length / 4));
     const courtNames = (_trState.availableCourtNames || []).slice(0, _trState.courtsCount);
-    const presets = [16, 21, 24, 32];
 
     const groupsHtml = Array.from({ length: numGroups }, (_, g) => {
       const grpPlayers = prelimStandings.slice(g * 4, g * 4 + 4);
+      const variant = TR_FINAL_PAIRING_VARIANTS[(pairingIdx[g] || 0) % TR_FINAL_PAIRING_VARIANTS.length];
       const grpCls = g === 0 ? ' top' : (g === 1 ? ' low' : '');
       const grpTitle = trFinalGroupLabel(g + 1);
-      const rangeStr = trFinalGroupRankRange(g + 1, prelimStandings.length);
+      const fmtSlot = (slotIdx) => {
+        const p = grpPlayers[slotIdx];
+        if (!p) return '';
+        return `<span class="tr-fm-player"><span class="tr-fg-rank">${g * 4 + slotIdx + 1}.</span><span class="tr-fg-name">${esc(p.name)}</span></span>`;
+      };
       return `<div class="tr-finals-group-card${grpCls}">
         <div class="tr-finals-group-head">
-          <span class="tr-finals-group-title">${esc(grpTitle)} · ${esc(rangeStr)}</span>
-          <span class="tr-finals-group-court"><i data-lucide="map-pin" style="width:11px;height:11px"></i> ${esc(courtNames[g] || `Court ${g + 1}`)}</span>
+          <span class="tr-finals-group-title">${esc(grpTitle)} · <span class="tr-finals-group-court">${esc(courtNames[g] || `Court ${g + 1}`)}</span></span>
+          <button type="button" class="btn btn-sec btn-sm tr-finals-swap-btn" id="tr-finals-swap-${g}" onclick="trCycleFinalsPairing(${g})">
+            <i data-lucide="repeat-2" style="width:12px;height:12px"></i> ${esc(t('tournament.finals_swap_btn'))}
+          </button>
         </div>
-        <div class="tr-finals-group-list">
-          ${grpPlayers.map((p, idx) => `<div class="tr-finals-group-player">
-            <span class="tr-fg-rank">${g * 4 + idx + 1}.</span>
-            <span class="tr-fg-name">${esc(p.name)}</span>
-            <span class="tr-fg-pts">${p.points} ${esc(t('tournament.col_points'))}</span>
-          </div>`).join('')}
+        <div class="tr-finals-matchup">
+          <div class="tr-fm-team">${fmtSlot(variant[0][0])}${fmtSlot(variant[0][1])}</div>
+          <span class="tr-preview-vs">${esc(t('teams.vs', 'vs'))}</span>
+          <div class="tr-fm-team">${fmtSlot(variant[1][0])}${fmtSlot(variant[1][1])}</div>
         </div>
       </div>`;
     }).join('');
 
     bodyEl.innerHTML = `
       <div class="tr-setup-section">
-        <div class="tr-setup-label">${esc(t('tournament.finals_format_label'))}</div>
-        <div class="tr-format-grid">
-          <button type="button" id="tr-finals-fmt-mini3" class="tr-format-opt${cfg.format === 'mini3' ? ' active' : ''}" onclick="trSetFinalsFormat('mini3')" aria-pressed="${cfg.format === 'mini3' ? 'true' : 'false'}">
-            <span class="tr-format-title">${esc(t('tournament.finals_format_mini3'))}</span>
-            <span class="tr-format-desc">${esc(t('tournament.finals_format_mini3_desc'))}</span>
-          </button>
-          <button type="button" id="tr-finals-fmt-single" class="tr-format-opt${cfg.format === 'single' ? ' active' : ''}" onclick="trSetFinalsFormat('single')" aria-pressed="${cfg.format === 'single' ? 'true' : 'false'}">
-            <span class="tr-format-title">${esc(t('tournament.finals_format_single'))}</span>
-            <span class="tr-format-desc">${esc(t('tournament.finals_format_single_desc'))}</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="tr-setup-section">
-        <div class="tr-setup-row">
-          <div class="tr-setup-label">${esc(t('tournament.finals_points_label'))}</div>
-          <div class="ios-stepper">
-            <button type="button" class="ios-stepper-btn" onclick="trStepFinalsPoints(-1)" aria-label="-1"><i data-lucide="minus"></i></button>
-            <input type="number" id="tr-finals-points-input" class="ios-stepper-val" min="4" max="99" value="${cfg.pointsPerRound}" onchange="trSetFinalsPoints(this.value)">
-            <button type="button" class="ios-stepper-btn" onclick="trStepFinalsPoints(1)" aria-label="+1"><i data-lucide="plus"></i></button>
-          </div>
-        </div>
-        <div class="tr-preset-pills">
-          ${presets.map(p => `<button type="button" class="tr-preset-pill${cfg.pointsPerRound === p ? ' active' : ''}" onclick="trSetFinalsPoints(${p})">${p}</button>`).join('')}
-        </div>
-      </div>
-
-      <div class="tr-setup-section">
         <div class="tr-setup-label">${esc(t('tournament.finals_groups_label'))}</div>
         <div class="tr-finals-groups">${groupsHtml}</div>
+      </div>
+      <div class="tr-info-hint">
+        <i data-lucide="info"></i>
+        <span>${esc(t('tournament.final_set_unrated'))}</span>
       </div>
     `;
 
@@ -8991,9 +9142,13 @@ function renderTournamentModal() {
     const prog = getTournamentDraftProgress(_trState);
     const activeRd = _trState.rounds[_trState.currentRound];
     const isActiveFinal = activeRd && activeRd.stage === 'final';
+    const isActiveSet = isActiveFinal && activeRd.scoring === 'set';
     if (subEl) subEl.style.display = 'none';
-    const metaPts = (_trState.playTab === 'rounds' && activeRd) ? trGetRoundPoints(activeRd) : _trState.pointsPerRound;
-    const metaPill = `<span class="badge bg-neu tr-play-meta-pill">${metaPts} ${esc(t('tournament.col_points'))} · ${esc(t('tournament.scored_progress').replace('{done}', prog.done).replace('{total}', prog.total))}</span>`;
+    const progText = t('tournament.scored_progress').replace('{done}', prog.done).replace('{total}', prog.total);
+    const metaLabel = (_trState.playTab === 'rounds' && isActiveSet)
+      ? t('tournament.set_badge')
+      : `${(_trState.playTab === 'rounds' && activeRd) ? trGetRoundPoints(activeRd) : _trState.pointsPerRound} ${t('tournament.col_points')}`;
+    const metaPill = `<span class="badge bg-neu tr-play-meta-pill">${esc(metaLabel)} · ${esc(progText)}</span>`;
     if (titleEl) {
       let headingText;
       if (_trState.playTab === 'standings') {
@@ -9027,7 +9182,7 @@ function renderTournamentModal() {
       const nameMap = new Map(_trState.players.map(p => [p.id, p.name]));
       const finalRoundsList = (_trState.rounds || []).filter(r => r && r.stage === 'final');
       const finalDone = finalRoundsList.reduce((acc, r) =>
-        acc + (r.matches || []).filter(m => m.scoreA !== null && m.scoreB !== null).length, 0);
+        acc + (r.matches || []).filter(m => (m.scoreA !== null && m.scoreA !== undefined) || (m.scoreB !== null && m.scoreB !== undefined)).length, 0);
 
       const roundBarHtml = `<div class="tr-round-bar">
         <button type="button" id="tr-prev-round-btn" class="tr-nav-arrow" onclick="trGoRound(${_trState.currentRound - 1})" ${_trState.currentRound <= 0 ? 'disabled' : ''} aria-label="${esc(t('tournament.prev_round'))}">
@@ -9065,7 +9220,9 @@ function renderTournamentModal() {
       };
 
       const matchesHtml = `<div class="tr-courts-stack">${(rd?.matches || []).map((m, mi) => {
-        const scored = m.scoreA !== null && m.scoreB !== null;
+        const hasA = m.scoreA !== null && m.scoreA !== undefined;
+        const hasB = m.scoreB !== null && m.scoreB !== undefined;
+        const scored = hasA && hasB;
         const winA = scored && m.scoreA > m.scoreB;
         const winB = scored && m.scoreB > m.scoreA;
         const grpNum = isActiveFinal ? (m.group || (mi + 1)) : 0;
@@ -9076,12 +9233,12 @@ function renderTournamentModal() {
           <div class="tr-court-grid">
             <div class="tr-court-side left">
               ${courtPlayer(m.teamA?.[0])}
-              <button type="button" class="tr-court-score-btn${scored ? (winA ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-a" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'A')" aria-label="Team A">${scored ? m.scoreA : '–'}</button>
+              <button type="button" class="tr-court-score-btn${hasA ? (winA ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-a" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'A')" aria-label="Team A">${hasA ? m.scoreA : '–'}</button>
               ${courtPlayer(m.teamA?.[1])}
             </div>
             <div class="tr-court-side right">
               ${courtPlayer(m.teamB?.[0])}
-              <button type="button" class="tr-court-score-btn${scored ? (winB ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-b" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'B')" aria-label="Team B">${scored ? m.scoreB : '–'}</button>
+              <button type="button" class="tr-court-score-btn${hasB ? (winB ? ' win' : '') : ' empty'}" id="tr-score-${_trState.currentRound}-${mi}-b" onclick="trOpenScorePicker(${_trState.currentRound},${mi},'B')" aria-label="Team B">${hasB ? m.scoreB : '–'}</button>
               ${courtPlayer(m.teamB?.[1])}
             </div>
           </div>
@@ -9098,12 +9255,9 @@ function renderTournamentModal() {
         </div>`;
       };
 
-      let actionBarHtml = '';
-      if (prog.done === 0) {
-        actionBarHtml = `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-reshuffle-btn" onclick="trReshuffleSchedule()"><i data-lucide="shuffle"></i> ${esc(t('tournament.reshuffle_btn'))}</button></div>`;
-      } else if (isActiveFinal && finalDone === 0) {
-        actionBarHtml = `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-remove-finals-btn" onclick="trRemoveFinals()"><i data-lucide="x"></i> ${esc(t('tournament.finals_remove_btn'))}</button></div>`;
-      }
+      const actionBarHtml = (isActiveFinal && finalDone === 0)
+        ? `<div class="tr-shuffle-bar"><button type="button" class="btn btn-sec btn-sm" id="tr-remove-finals-btn" onclick="trRemoveFinals()"><i data-lucide="x"></i> ${esc(t('tournament.finals_remove_btn'))}</button></div>`
+        : '';
 
       const benchHtml = (rd?.bench || []).length > 0 ? `<div class="court-mixer-bench">
         <div class="court-mixer-bench-title"><i data-lucide="clock" style="width:12px;height:12px"></i> ${esc(t('teams.bench'))} (${rd.bench.length})</div>
@@ -9170,7 +9324,7 @@ function renderTournamentModal() {
     ${summaryTabsHtml}
     ${summaryTab === 'rounds'
       ? renderTournamentReadOnlyRoundsHtml(_trState.rounds, _trState.players)
-      : renderTournamentStandingsTableHtml(standings, t('tournament.summary_title'))}
+      : renderTournamentStandingsTableHtml(standings, t('tournament.summary_title')) + renderFinalSetShowcaseHtml(_trState.rounds, _trState.players)}
   `;
 
   footEl.innerHTML = `<div class="tr-mo-foot-split">
@@ -9251,7 +9405,7 @@ function renderTournamentResultModal() {
 
   const contentHtml = _trResultCtx.tab === 'rounds'
     ? renderTournamentReadOnlyRoundsHtml(tr.rounds, tr.players)
-    : renderTournamentStandingsTableHtml(tr.standings, t('tournament.result_title'));
+    : renderTournamentStandingsTableHtml(tr.standings, t('tournament.result_title')) + renderFinalSetShowcaseHtml(tr.rounds, tr.players);
 
   bodyEl.innerHTML = switcherHtml + metaHtml + tabsHtml + contentHtml;
 

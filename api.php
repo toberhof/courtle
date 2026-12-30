@@ -3785,6 +3785,7 @@ function compute_tournament_standings(array $players, array $rounds): array {
     }
 
     foreach ($rounds as $rd) {
+        if (!is_array($rd) || (($rd['scoring'] ?? '') === 'set')) continue;
         $matches = $rd['matches'] ?? [];
         if (!is_array($matches)) continue;
         foreach ($matches as $m) {
@@ -3822,7 +3823,7 @@ function compute_tournament_standings(array $players, array $rounds): array {
 
     $firstFinalRound = null;
     foreach ($rounds as $rd) {
-        if (is_array($rd) && (($rd['stage'] ?? '') === 'final')) {
+        if (is_array($rd) && (($rd['stage'] ?? '') === 'final') && (($rd['scoring'] ?? '') !== 'set')) {
             $firstFinalRound = $rd;
             break;
         }
@@ -3982,8 +3983,9 @@ function handle_tournament_create(): void {
             err('Invalid round structure.', 400);
         }
         $stage = (($rd['stage'] ?? '') === 'final') ? 'final' : 'prelim';
+        $scoring = (($rd['scoring'] ?? '') === 'set') ? 'set' : 'points';
         $roundPoints = $pointsPerRound;
-        if (array_key_exists('pointsPerRound', $rd) && $rd['pointsPerRound'] !== null) {
+        if ($scoring !== 'set' && array_key_exists('pointsPerRound', $rd) && $rd['pointsPerRound'] !== null) {
             $rp = filter_var($rd['pointsPerRound'], FILTER_VALIDATE_INT);
             if ($rp === false || $rp < 4 || $rp > 99) {
                 err('Round pointsPerRound must be an integer between 4 and 99.', 400);
@@ -4012,8 +4014,14 @@ function handle_tournament_create(): void {
             if ($rawSA !== null || $rawSB !== null) {
                 $vA = filter_var($rawSA, FILTER_VALIDATE_INT);
                 $vB = filter_var($rawSB, FILTER_VALIDATE_INT);
-                if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || ($vA + $vB) !== $roundPoints) {
-                    err('Match scores must be non-negative integers summing to round pointsPerRound.', 400);
+                if ($scoring === 'set') {
+                    if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || $vA > 99 || $vB > 99) {
+                        err('Set scores must both be integers between 0 and 99.', 400);
+                    }
+                } else {
+                    if ($vA === false || $vB === false || $vA < 0 || $vB < 0 || ($vA + $vB) !== $roundPoints) {
+                        err('Match scores must be non-negative integers summing to round pointsPerRound.', 400);
+                    }
                 }
                 $scoreA = $vA;
                 $scoreB = $vB;
@@ -4049,7 +4057,11 @@ function handle_tournament_create(): void {
         ];
         if ($stage === 'final') {
             $cleanRound['stage'] = 'final';
-            $cleanRound['pointsPerRound'] = $roundPoints;
+            if ($scoring === 'set') {
+                $cleanRound['scoring'] = 'set';
+            } else {
+                $cleanRound['pointsPerRound'] = $roundPoints;
+            }
             $rawFR = isset($rd['finalRound']) ? filter_var($rd['finalRound'], FILTER_VALIDATE_INT) : false;
             $rawFT = isset($rd['finalTotal']) ? filter_var($rd['finalTotal'], FILTER_VALIDATE_INT) : false;
             if ($rawFR !== false && $rawFR >= 1) $cleanRound['finalRound'] = $rawFR;

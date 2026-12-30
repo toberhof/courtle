@@ -99,29 +99,46 @@ test.describe('Americano Tournament Mode', () => {
     await expect(page.locator('#tr-courts-input')).toHaveCount(0);
     await expect(modal.locator('.tr-player-toggle')).toHaveCount(0);
 
-    // Start tournament
+    // Verify Round 1 preview & shuffle button on Page 1 (with animation)
+    const setupPreview = page.locator('#tr-setup-preview');
+    const setupShuffleBtn = page.locator('#tr-setup-shuffle-btn');
+    await expect(setupPreview).toBeVisible();
+    await expect(setupShuffleBtn).toBeVisible();
+    await expect(setupPreview.locator('.tr-preview-court')).toHaveCount(2);
+    await expect(setupPreview.locator('.tr-preview-player')).toHaveCount(8);
+
+    const readPreviewSig = () => page.evaluate(() =>
+      [...document.querySelectorAll('#tr-setup-preview-courts .tr-preview-court')].map(card =>
+        [...card.querySelectorAll('.tr-preview-team')].map(team =>
+          [...team.querySelectorAll('.tr-preview-player span')].map(el => el.textContent.trim()).sort().join('+')
+        ).sort().join('v')
+      ).sort().join('|')
+    );
+    const previewSigBefore = await readPreviewSig();
+    await setupShuffleBtn.click();
+    await page.waitForTimeout(260);
+    const previewSigAfter = await readPreviewSig();
+    expect(previewSigAfter).not.toBe(previewSigBefore);
+    await expect(setupPreview).not.toHaveClass(/shuffling/);
+
+    // Start tournament -> Round 1 matches exact shuffled preview & no reshuffle button in Play mode
     await page.click('#tr-start-confirm-btn');
     await expect(modal.locator('.tr-round-pill')).toHaveCount(7);
+    await expect(page.locator('#tr-reshuffle-btn')).toHaveCount(0);
 
-    // Reshuffle pairings button is visible before first score is entered
-    const reshuffleBtn = page.locator('#tr-reshuffle-btn');
-    await expect(reshuffleBtn).toBeVisible();
     const sessId = sess.id || sess.date;
-    const round1Sig = async () => page.evaluate((sid) => {
-      const d = JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid));
-      return d.rounds[0].matches.map(m => [m.teamA.slice().sort().join('+'), m.teamB.slice().sort().join('+')].sort().join('v')).sort().join('|');
-    }, sessId);
-    const sigBefore = await round1Sig();
-    await reshuffleBtn.click();
-    const sigAfter1 = await round1Sig();
-    expect(sigAfter1).not.toBe(sigBefore);
-    await reshuffleBtn.click();
-
-    // Verify exact Whist schedule in localStorage draft after reshuffling
     const draft = await page.evaluate((sid) => {
       const raw = localStorage.getItem('courtle_americano_draft_' + sid);
       return raw ? JSON.parse(raw) : null;
     }, sessId);
+    const startedR1Sig = await page.evaluate((sid) => {
+      const d = JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid));
+      const nm = new Map(d.players.map(p => [p.id, p.name]));
+      return d.rounds[0].matches.map(m =>
+        [m.teamA.map(id => nm.get(id)).sort().join('+'), m.teamB.map(id => nm.get(id)).sort().join('+')].sort().join('v')
+      ).sort().join('|');
+    }, sessId);
+    expect(startedR1Sig).toBe(previewSigAfter);
 
     expect(draft).not.toBeNull();
     expect(draft.rounds).toHaveLength(7);
@@ -434,12 +451,25 @@ test.describe('Americano Tournament Mode', () => {
 
     await page.click('#view-sessions .sc.next-up button:has-text("Turnier starten")');
     await expect(page.locator('#mo-tournament')).toHaveClass(/open/);
+    await expect(page.locator('#tr-setup-preview')).toBeVisible();
+    await expect(page.locator('#tr-setup-shuffle-btn')).toBeVisible();
+    const setupOverflow = await page.evaluate(() => {
+      const body = document.getElementById('mo-tournament-body');
+      const prev = document.getElementById('tr-setup-preview');
+      return {
+        bodyHoriz: body.scrollWidth > body.clientWidth + 1,
+        prevHoriz: prev.scrollWidth > prev.clientWidth + 1,
+      };
+    });
+    expect(setupOverflow.bodyHoriz).toBe(false);
+    expect(setupOverflow.prevHoriz).toBe(false);
+
     await page.click('#tr-start-confirm-btn');
 
     const modal = page.locator('#mo-tournament');
     await expect(modal).toHaveClass(/tr-play-mode/);
     await expect(modal.locator('.tr-court-card')).toHaveCount(2);
-    await expect(page.locator('#tr-reshuffle-btn')).toBeVisible();
+    await expect(page.locator('#tr-reshuffle-btn')).toHaveCount(0);
 
     // Zero horizontal overflow & both courts + footer fit inside 664px without scrolling
     const metrics = await page.evaluate(() => {
@@ -482,7 +512,7 @@ test.describe('Americano Tournament Mode', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('5. Top 4 / Low 4 Finalrunde (single + mini3 Wh(4)) & Gruppen-Schutz', async ({ page, request }) => {
+  test('5. Top 4 / Low 4 Final-Match (Satz-Wertung) lässt Americano-Tabelle unverändert', async ({ page, request }) => {
     const pageErrors = [];
     page.on('pageerror', err => pageErrors.push(err.message));
 
@@ -503,7 +533,6 @@ test.describe('Americano Tournament Mode', () => {
     await expect(page.locator('#tr-rounds-input')).toHaveValue('2');
     await page.click('#tr-start-confirm-btn');
 
-    // Score both prelim rounds strictly within [6, 18] so max prelim gap <= 24 < 48
     const scorePicker = page.locator('#mo-tr-score-picker');
     const prelimScoresA = [[18, 16], [18, 14]];
     for (let r = 0; r < 2; r++) {
@@ -516,113 +545,86 @@ test.describe('Americano Tournament Mode', () => {
       if (r === 0) await page.click('#tr-footer-next-btn');
     }
 
-    // Finish prelims -> verify Finalrunde promo button on Summary
-    await page.click('#tr-finish-btn');
-    await expect(page.locator('#tr-add-finals-btn')).toBeVisible();
-
-    // Open finals-setup -> verify mini3 default (16 pts) and 2 groups of 4
-    await page.click('#tr-add-finals-btn');
-    await expect(page.locator('#tr-finals-fmt-mini3')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#tr-finals-points-input')).toHaveValue('16');
-    await expect(page.locator('.tr-finals-group-card')).toHaveCount(2);
-    await expect(page.locator('.tr-finals-group-card').nth(0).locator('.tr-finals-group-player')).toHaveCount(4);
-    await expect(page.locator('.tr-finals-group-card').nth(1).locator('.tr-finals-group-player')).toHaveCount(4);
-
-    // Compute exact prelim standings inside browser to match groups deterministically
-    const prelimGroups = await page.evaluate((sid) => {
+    // Record exact prelim standings before adding final set match
+    const prelimData = await page.evaluate((sid) => {
       const d = JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid));
       const st = computeAmericanoStandings(d.players, d.rounds);
       return {
-        top4: st.slice(0, 4).map(r => r.playerId),
-        low4: st.slice(4, 8).map(r => r.playerId),
+        standings: st,
+        top4: st.slice(0, 4).map(r => ({ id: r.playerId, name: r.name })),
+        low4: st.slice(4, 8).map(r => ({ id: r.playerId, name: r.name })),
       };
     }, sessId);
 
-    // Test 1-match Final format (24 pts): 1.+4. vs 2.+3. & 5.+8. vs 6.+7.
-    await page.click('#tr-finals-fmt-single');
-    await expect(page.locator('#tr-finals-points-input')).toHaveValue('24');
+    // Finish prelims -> verify Final-Match (Satz) promo button on Summary
+    await page.click('#tr-finish-btn');
+    await expect(page.locator('#tr-add-finals-btn')).toBeVisible();
+
+    // Open finals-setup -> NO format or points picker, 2 matchup cards with swap buttons
+    await page.click('#tr-add-finals-btn');
+    await expect(page.locator('#tr-finals-fmt-mini3')).toHaveCount(0);
+    await expect(page.locator('#tr-finals-points-input')).toHaveCount(0);
+    await expect(page.locator('.tr-finals-group-card')).toHaveCount(2);
+
+    const readTop4Matchup = () => page.evaluate(() => {
+      const teams = [...document.querySelectorAll('.tr-finals-group-card')][0].querySelectorAll('.tr-fm-team');
+      return [...teams].map(tm => [...tm.querySelectorAll('.tr-fg-name')].map(el => el.textContent.trim()).sort());
+    });
+    const expectedVar0 = [
+      [prelimData.top4[0].name, prelimData.top4[3].name].sort(),
+      [prelimData.top4[1].name, prelimData.top4[2].name].sort(),
+    ];
+    const expectedVar1 = [
+      [prelimData.top4[0].name, prelimData.top4[2].name].sort(),
+      [prelimData.top4[1].name, prelimData.top4[3].name].sort(),
+    ];
+    expect(await readTop4Matchup()).toEqual(expectedVar0);
+    await page.click('#tr-finals-swap-0');
+    expect(await readTop4Matchup()).toEqual(expectedVar1);
+    await page.click('#tr-finals-swap-0');
+    await page.click('#tr-finals-swap-0');
+    expect(await readTop4Matchup()).toEqual(expectedVar0);
+
+    // Start Final-Match -> verify F pill, remove button works before scoring, then re-add
     await page.click('#tr-start-finals-btn');
     await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(3);
-    await expect(page.locator('#mo-tournament .tr-round-pill.final')).toHaveCount(1);
     await expect(page.locator('#mo-tournament .tr-round-pill.final')).toHaveText('F');
-
-    const singleDraft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
-    const singleRound = singleDraft.rounds[2];
-    expect(singleRound.stage).toBe('final');
-    expect(singleRound.pointsPerRound).toBe(24);
-    const sortPair = (arr) => [...arr].sort();
-    expect(sortPair(singleRound.matches[0].teamA)).toEqual(sortPair([prelimGroups.top4[0], prelimGroups.top4[3]]));
-    expect(sortPair(singleRound.matches[0].teamB)).toEqual(sortPair([prelimGroups.top4[1], prelimGroups.top4[2]]));
-    expect(sortPair(singleRound.matches[1].teamA)).toEqual(sortPair([prelimGroups.low4[0], prelimGroups.low4[3]]));
-    expect(sortPair(singleRound.matches[1].teamB)).toEqual(sortPair([prelimGroups.low4[1], prelimGroups.low4[2]]));
-
-    // Remove final round before scoring -> returns to Summary with 2 prelim rounds
     await expect(page.locator('#tr-remove-finals-btn')).toBeVisible();
     await page.click('#tr-remove-finals-btn');
     await expect(page.locator('#tr-add-finals-btn')).toBeVisible();
     const afterRemove = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
     expect(afterRemove.rounds).toHaveLength(2);
 
-    // Re-add using default mini3 (16 pts) -> exact Wh(4) inside each group
     await page.click('#tr-add-finals-btn');
-    await expect(page.locator('#tr-finals-fmt-mini3')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#tr-finals-points-input')).toHaveValue('16');
     await page.click('#tr-start-finals-btn');
-    await expect(page.locator('#mo-tournament .tr-round-pill')).toHaveCount(5);
-    await expect(page.locator('#mo-tournament .tr-round-pill.final')).toHaveCount(3);
     await expect(page.locator('#mo-tournament .tr-court-pill.final-top')).toHaveCount(1);
     await expect(page.locator('#mo-tournament .tr-court-pill.final-low')).toHaveCount(1);
 
-    const miniDraft = await page.evaluate((sid) => JSON.parse(localStorage.getItem('courtle_americano_draft_' + sid)), sessId);
-    const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-    for (let g = 0; g < 2; g++) {
-      const grpIds = g === 0 ? prelimGroups.top4 : prelimGroups.low4;
-      const partnerCounts = new Map();
-      for (let f = 0; f < 3; f++) {
-        const m = miniDraft.rounds[2 + f].matches[g];
-        expect(m.group).toBe(g + 1);
-        for (const team of [m.teamA, m.teamB]) {
-          const k = pairKey(team[0], team[1]);
-          partnerCounts.set(k, (partnerCounts.get(k) || 0) + 1);
-        }
-      }
-      expect(partnerCounts.size).toBe(6);
-      for (const count of partnerCounts.values()) expect(count).toBe(1);
-      for (let i = 0; i < 4; i++) {
-        for (let j = i + 1; j < 4; j++) {
-          expect(partnerCounts.get(pairKey(grpIds[i], grpIds[j]))).toBe(1);
-        }
-      }
-    }
+    // Verify 2-tap set score picker (0..9, auto-advances from Team A to Team B)
+    await page.click('#tr-score-2-0-a');
+    await expect(scorePicker).toHaveClass(/open/);
+    await expect(scorePicker.locator('.tr-score-opt')).toHaveCount(10);
+    await scorePicker.locator('.tr-score-opt[data-points="6"]').click();
+    await expect(scorePicker).toHaveClass(/open/); // auto-advanced to Team B
+    await scorePicker.locator('.tr-score-opt[data-points="4"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-score-2-0-a')).toHaveText('6');
+    await expect(page.locator('#tr-score-2-0-b')).toHaveText('4');
 
-    // Score all 3 final rounds (0..16 picker): top4[3] gets 0 in all 3, low4[0] gets 16 in all 3
-    for (let f = 0; f < 3; f++) {
-      const rIdx = 2 + f;
-      const rd = miniDraft.rounds[rIdx];
-      // Court 1 (Top 4): top4[3] gets 0 pts
-      const top4InA = rd.matches[0].teamA.includes(prelimGroups.top4[3]);
-      await page.click(`#tr-score-${rIdx}-0-${top4InA ? 'a' : 'b'}`);
-      await expect(scorePicker).toHaveClass(/open/);
-      if (f === 0) {
-        await expect(scorePicker.locator('.tr-score-opt')).toHaveCount(17);
-      }
-      await scorePicker.locator('.tr-score-opt[data-points="0"]').click();
-      await expect(scorePicker).not.toHaveClass(/open/);
+    await page.click('#tr-score-2-1-a');
+    await expect(scorePicker).toHaveClass(/open/);
+    await scorePicker.locator('.tr-score-opt[data-points="7"]').click();
+    await expect(scorePicker).toHaveClass(/open/); // auto-advanced to Team B
+    await scorePicker.locator('.tr-score-opt[data-points="5"]').click();
+    await expect(scorePicker).not.toHaveClass(/open/);
+    await expect(page.locator('#tr-score-2-1-a')).toHaveText('7');
+    await expect(page.locator('#tr-score-2-1-b')).toHaveText('5');
 
-      // Court 2 (Low 4): low4[0] gets 16 pts
-      const low4InA = rd.matches[1].teamA.includes(prelimGroups.low4[0]);
-      await page.click(`#tr-score-${rIdx}-1-${low4InA ? 'a' : 'b'}`);
-      await expect(scorePicker).toHaveClass(/open/);
-      await scorePicker.locator('.tr-score-opt[data-points="16"]').click();
-      await expect(scorePicker).not.toHaveClass(/open/);
-
-      if (f < 2) await page.click('#tr-footer-next-btn');
-    }
-
-    // Finish -> Summary displays Gruppen-Schutz dividers & save sends mixed 24/16 rounds
+    // Finish -> save to backend -> server accepts set scores & leaves Americano standings identical
     await page.click('#tr-finish-btn');
-    await expect(page.locator('#mo-tournament .tr-group-divider')).toHaveCount(2);
+    await expect(page.locator('#mo-tournament .tr-group-divider')).toHaveCount(0);
     await expect(page.locator('#mo-tournament .tr-standing-row')).toHaveCount(8);
+    await expect(page.locator('#mo-tournament .tr-final-set-box')).toBeVisible();
 
     const [saveRes] = await Promise.all([
       page.waitForResponse(resp => resp.url().includes('/tournaments') && resp.request().method() === 'POST'),
@@ -631,31 +633,35 @@ test.describe('Americano Tournament Mode', () => {
     expect(saveRes.status()).toBe(201);
     const saved = await saveRes.json();
 
-    // Verify server recomputed Gruppen-Schutz
-    const top4Standing = saved.standings.slice(0, 4);
-    const low4Standing = saved.standings.slice(4, 8);
-    expect(top4Standing.every(r => r.finalGroup === 1)).toBe(true);
-    expect(low4Standing.every(r => r.finalGroup === 2)).toBe(true);
-    expect(top4Standing.map(r => r.playerId).sort()).toEqual([...prelimGroups.top4].sort());
-    expect(low4Standing.map(r => r.playerId).sort()).toEqual([...prelimGroups.low4].sort());
-    expect(top4Standing.every(r => r.rank >= 1 && r.rank <= 4)).toBe(true);
-    expect(low4Standing.every(r => r.rank >= 5 && r.rank <= 8)).toBe(true);
+    expect(saved.rounds[2].stage).toBe('final');
+    expect(saved.rounds[2].scoring).toBe('set');
+    expect(saved.standings).toHaveLength(8);
+    for (let i = 0; i < 8; i++) {
+      expect(saved.standings[i].playerId).toBe(prelimData.standings[i].playerId);
+      expect(saved.standings[i].points).toBe(prelimData.standings[i].points);
+      expect(saved.standings[i].diff).toBe(prelimData.standings[i].diff);
+      expect(saved.standings[i].wins).toBe(prelimData.standings[i].wins);
+      expect(saved.standings[i].played).toBe(prelimData.standings[i].played);
+      expect(saved.standings[i].rank).toBe(prelimData.standings[i].rank);
+      expect(saved.standings[i].finalGroup).toBeUndefined();
+    }
 
-    const top4Victim = saved.standings.find(r => r.playerId === prelimGroups.top4[3]);
-    const low4Scorer = saved.standings.find(r => r.playerId === prelimGroups.low4[0]);
-    expect(low4Scorer.points).toBeGreaterThan(top4Victim.points);
-    expect(top4Victim.rank).toBeLessThanOrEqual(4);
-    expect(low4Scorer.rank).toBeGreaterThanOrEqual(5);
-
-    // Result modal displays 2 group dividers + 8 rows, and 5 round cards (3 final) without overflow
+    // Result modal displays 8 rows + Final-Match set box beneath table, and Runden tab shows Satz badge without overflow
     const resModal = page.locator('#mo-tournament-result');
     await expect(resModal).toHaveClass(/open/);
-    await expect(resModal.locator('.tr-group-divider')).toHaveCount(2);
+    await expect(resModal.locator('.tr-group-divider')).toHaveCount(0);
     await expect(resModal.locator('.tr-standing-row')).toHaveCount(8);
+    const setBox = resModal.locator('.tr-final-set-box');
+    await expect(setBox).toBeVisible();
+    await expect(setBox).toContainText('6');
+    await expect(setBox).toContainText('4');
+    await expect(setBox).toContainText('7');
+    await expect(setBox).toContainText('5');
 
     await resModal.locator('button[role="tab"]:has-text("Runden")').click();
-    await expect(resModal.locator('.tr-ro-round')).toHaveCount(5);
-    await expect(resModal.locator('.tr-ro-round.final')).toHaveCount(3);
+    await expect(resModal.locator('.tr-ro-round')).toHaveCount(3);
+    await expect(resModal.locator('.tr-ro-round.final')).toHaveCount(1);
+    await expect(resModal.locator('.tr-ro-round.final .tr-ro-pts-pill')).toHaveText('Satz');
     const roOverflows = await page.evaluate(() =>
       [...document.querySelectorAll('#mo-tournament-result .tr-ro-team')].some(el => el.scrollWidth > el.clientWidth + 1)
     );
